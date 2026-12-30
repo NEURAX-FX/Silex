@@ -1,0 +1,54 @@
+[versions]
+kotlin = "2.5.0"
+compose = "1.13.0"
+nucleus = "3.0.10"
+miuix = "0.9.5-rc07"
+coroutines = "1.11.0"
+androidx-navigationevent = "1.2.0"
+
+# AppStream pure-Java decompressors & test stack
+xz = "1.10"
+commons-compress = "1.27.1"
+aircompressor = "0.27"
+junit-jupiter = "5.11.3"
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+jetbrains-compose = { id = "org.jetbrains.compose", version.ref = "compose" }
+nucleus = { id = "dev.nucleusframework", version.ref = "nucleus" }
+
+[libraries]
+# Pure-Java compression (zero JNI, GraalVM Native Image friendly)
+tukaani-xz = { module = "org.tukaani:xz", version.ref = "xz" }
+commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commons-compress" }
+aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
+
+# Compose Multiplatform 1.13.0
+compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
+compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose" }
+compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose" }
+
+# Coroutines
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+
+# Nucleus Framework 3.0.x (Tao no-AWT backend)
+nucleus-application = { module = "dev.nucleusframework:nucleus.nucleus-application", version.ref = "nucleus" }
+nucleus-window-core = { module = "dev.nucleusframework:nucleus.window-core", version.ref = "nucleus" }
+nucleus-window-runtime = { module = "dev.nucleusframework:nucleus.window-runtime", version.ref = "nucleus" }
+nucleus-darkmode-detector = { module = "dev.nucleusframework:nucleus.darkmode-detector", version.ref = "nucleus" }
+nucleus-system-color = { module = "dev.nucleusframework:nucleus.system-color", version.ref = "nucleus" }
+nucleus-fs-watcher = { module = "dev.nucleusframework:nucleus.fs-watcher", version.ref = "nucleus" }
+nucleus-graalvm-runtime = { module = "dev.nucleusframework:nucleus.graalvm-runtime", version.ref = "nucleus" }
+
+# Miuix 0.9.5-rc07 (Desktop JVM artifacts)
+miuix-ui-desktop = { module = "top.yukonga.miuix.kmp:miuix-ui-desktop", version.ref = "miuix" }
+miuix-preference-desktop = { module = "top.yukonga.miuix.kmp:miuix-preference-desktop", version.ref = "miuix" }
+miuix-icons-symbol-desktop = { module = "top.yukonga.miuix.kmp:miuix-icons-symbol-desktop", version.ref = "miuix" }
+miuix-blur-desktop = { module = "top.yukonga.miuix.kmp:miuix-blur-desktop", version.ref = "miuix" }
+androidx-navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "androidx-navigationevent" }
+
+# Testing
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
