@@ -45,16 +45,17 @@ jobs:
             libsystemd-dev libcurl4-openssl-dev libssl-dev libgl1 libegl1 libfontconfig1 \
             libxkbcommon0 libwayland-client0 squashfs-tools genisoimage librsvg2-bin zsync
       - name: Test plugins and build Desktop
+        id: assemble
         run: |
           ./gradlew --no-daemon --max-workers=1 --console=plain \
             -Psilex.imageBuilderHeap=8g -Psilex.imageBuilderThreads=4 \
             :nativeTest :backend:test :desktop:test :desktop:linuxNativeDistribution
-      - name: Exercise installed libraries, Worker and Native Image
-        run: |
-          dist="$PWD/desktop/build/distributions/silex"
-          SILEX_TEST_LIB="$dist/lib" python3 native/tests/appimage.py
-          cd "$dist"
-          timeout 90 bin/silex-desktop --daemon-smoke
+      - name: Start the packaged Native Image
+        working-directory: desktop/build/distributions/silex
+        run: timeout 90 bin/silex-desktop --daemon-smoke
+      - name: Exercise installed libraries and Worker
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        run: SILEX_TEST_LIB="$PWD/desktop/build/distributions/silex/lib" python3 native/tests/appimage.py
       - name: Archive executable files and symlinks
         working-directory: desktop/build/distributions
         run: |

@@ -80,7 +80,8 @@ fn subprocess(path: Z, offset: Z, file: Z, buf: []u8, svg: c_int) String {
         if (svg >= 0) {
             _ = c.execl("/usr/bin/rsvg-convert", "rsvg-convert", "-a", "-w", "256", "-h", "256", @as(?*anyopaque, null));
         } else {
-            _ = c.execl("/usr/bin/unsquashfs", "unsquashfs", "-processors", "1", "-mem", "8M", "-offset", offset.ptr, "-cat", path.ptr, file.ptr, @as(?*anyopaque, null));
+            // The combined -mem option is unavailable on squashfs-tools 4.6.
+            _ = c.execl("/usr/bin/unsquashfs", "unsquashfs", "-processors", "1", "-data-queue", "4", "-frag-queue", "4", "-offset", offset.ptr, "-cat", path.ptr, file.ptr, @as(?*anyopaque, null));
         }
         c._exit(127);
     }
