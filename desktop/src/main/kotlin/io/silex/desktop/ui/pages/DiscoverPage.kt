@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import io.silex.appstream.locale.LocalePreference
 import io.silex.appstream.model.ComponentSummary
 import io.silex.appstream.model.ComponentType
+import io.silex.appstream.model.Screenshot
 import io.silex.appstream.pool.SortOrder
 import io.silex.desktop.daemon.DaemonSnapshot
 import io.silex.desktop.daemon.DaemonStatus
@@ -61,6 +62,8 @@ import io.silex.desktop.ui.components.InsetHairlineDivider
 import io.silex.desktop.ui.components.PlaceholderMessage
 import io.silex.desktop.ui.components.SectionHeader
 import io.silex.desktop.ui.components.categoryIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
@@ -72,6 +75,34 @@ import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+
+private class DiscoverSections(
+    val banners: List<ComponentSummary>,
+    val hot: List<ComponentSummary>,
+    val development: List<ComponentSummary>,
+    val media: List<ComponentSummary>,
+    val everyday: List<ComponentSummary>,
+)
+
+private fun SilexCatalogDaemon.discoverSections(): DiscoverSections {
+    val featured = featuredApps(limit = 9)
+    val usedIds = featured.mapTo(HashSet()) { it.id }
+    val types = setOf(ComponentType.DESKTOP_APPLICATION)
+    fun section(limit: Int, vararg categories: String): List<ComponentSummary> = categories.asSequence()
+        .flatMap { query(category = it, types = types, sortBy = SortOrder.NAME_ASC, limit = limit).values }
+        .distinctBy { it.id }
+        .filter { it.id !in usedIds && !it.localizedSummary(localePreference).isNullOrBlank() }
+        .take(5)
+        .toList()
+
+    return DiscoverSections(
+        banners = featured.take(4),
+        hot = featured.drop(4),
+        development = section(16, "Development", "Utility"),
+        media = section(16, "AudioVideo", "Graphics"),
+        everyday = section(12, "Network", "Office", "System"),
+    )
+}
 
 /**
  * L0 Software discovery page shaped by Sileo iPad Featured craft and DESIGN.md:
@@ -93,79 +124,9 @@ fun DiscoverPage(
     modifier: Modifier = Modifier,
 ) {
     val locale = daemon.localePreference
-    val featured = remember(snapshot.revision) { daemon.featuredApps(limit = 20) }
-
-    val bannerApps = remember(featured) { featured.take(4) }
-    val bannerIds = remember(bannerApps) { bannerApps.mapTo(HashSet()) { it.id } }
-
-    val hotApps = remember(featured) {
-        featured.drop(4).take(5)
-    }
-    val usedIds = remember(bannerIds, hotApps) {
-        HashSet(bannerIds).apply { hotApps.forEach { add(it.id) } }
-    }
-
-    val devAndToolsApps = remember(snapshot.revision, usedIds) {
-        val dev = daemon.query(
-            category = "Development",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 16,
-        ).values
-        val util = daemon.query(
-            category = "Utility",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 16,
-        ).values
-        (dev + util)
-            .distinctBy { it.id }
-            .filter { it.id !in usedIds && !it.localizedSummary(locale).isNullOrBlank() }
-            .take(5)
-    }
-
-    val mediaAndDesignApps = remember(snapshot.revision, usedIds) {
-        val av = daemon.query(
-            category = "AudioVideo",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 16,
-        ).values
-        val gfx = daemon.query(
-            category = "Graphics",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 16,
-        ).values
-        (av + gfx)
-            .distinctBy { it.id }
-            .filter { it.id !in usedIds && !it.localizedSummary(locale).isNullOrBlank() }
-            .take(5)
-    }
-
-    val everydayApps = remember(snapshot.revision, usedIds) {
-        val net = daemon.query(
-            category = "Network",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 12,
-        ).values
-        val office = daemon.query(
-            category = "Office",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 12,
-        ).values
-        val sys = daemon.query(
-            category = "System",
-            types = setOf(ComponentType.DESKTOP_APPLICATION),
-            sortBy = SortOrder.NAME_ASC,
-            limit = 12,
-        ).values
-        (net + office + sys)
-            .distinctBy { it.id }
-            .filter { it.id !in usedIds && !it.localizedSummary(locale).isNullOrBlank() }
-            .take(5)
+    var sections by remember(daemon) { mutableStateOf<DiscoverSections?>(null) }
+    LaunchedEffect(daemon, snapshot.revision) {
+        if (snapshot.revision != 0L) sections = withContext(Dispatchers.IO) { daemon.discoverSections() }
     }
 
     BoxWithConstraints(
@@ -176,7 +137,8 @@ fun DiscoverPage(
         val useTwoColumnLists = effectiveWidth >= StoreTokens.Layout.twoColumnDiscoverBreakpoint
         val useFourBannerRow = effectiveWidth >= 820.dp
 
-        if (snapshot.status == DaemonStatus.INDEXING && featured.isEmpty()) {
+        val content = sections
+        if (content == null && snapshot.status != DaemonStatus.ERROR) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -193,7 +155,7 @@ fun DiscoverPage(
             return@BoxWithConstraints
         }
 
-        if (featured.isEmpty()) {
+        if (content == null || content.banners.isEmpty()) {
             PlaceholderMessage(
                 icon = MiuixIcons.Symbol.Compass,
                 title = "暂无可用软件",
@@ -204,6 +166,11 @@ fun DiscoverPage(
             return@BoxWithConstraints
         }
 
+        val bannerApps = content.banners
+        val hotApps = content.hot
+        val devAndToolsApps = content.development
+        val mediaAndDesignApps = content.media
+        val everydayApps = content.everyday
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -218,18 +185,19 @@ fun DiscoverPage(
             verticalArrangement = Arrangement.spacedBy(StoreTokens.Space.xxl),
         ) {
             // 1. Sileo-inspired top visual banner strip
-            if (bannerApps.isNotEmpty()) {
-                item(key = "featured-banners") {
-                    FeaturedBannersStrip(
-                        apps = bannerApps,
-                        useFourColumnRow = useFourBannerRow,
-                        daemon = daemon,
-                        mediaLoader = mediaLoader,
-                        loadRemoteScreenshots = loadRemoteScreenshots,
-                        locale = locale,
-                        onOpenApp = onOpenApp,
-                    )
+            item(key = "featured-banners") {
+                var shots by remember(content, loadRemoteScreenshots) { mutableStateOf<Map<String, Screenshot?>>(emptyMap()) }
+                LaunchedEffect(content, loadRemoteScreenshots) {
+                    if (loadRemoteScreenshots) shots = daemon.loadBannerScreenshots(bannerApps)
                 }
+                FeaturedBannersStrip(
+                    apps = bannerApps,
+                    useFourColumnRow = useFourBannerRow,
+                    screenshots = shots,
+                    mediaLoader = mediaLoader,
+                    locale = locale,
+                    onOpenApp = onOpenApp,
+                )
             }
 
             // 2. Category shortcuts shown ONLY when sidebar is hidden (avoids duplicate navigation)
@@ -309,9 +277,8 @@ fun DiscoverPage(
 private fun FeaturedBannersStrip(
     apps: List<ComponentSummary>,
     useFourColumnRow: Boolean,
-    daemon: SilexCatalogDaemon,
+    screenshots: Map<String, Screenshot?>,
     mediaLoader: StoreMediaLoader,
-    loadRemoteScreenshots: Boolean,
     locale: LocalePreference,
     onOpenApp: (ComponentSummary) -> Unit,
 ) {
@@ -323,9 +290,8 @@ private fun FeaturedBannersStrip(
             apps.forEach { app ->
                 FeaturedVisualBannerCard(
                     app = app,
-                    daemon = daemon,
+                    screenshot = screenshots[app.id],
                     mediaLoader = mediaLoader,
-                    loadRemoteScreenshots = loadRemoteScreenshots,
                     locale = locale,
                     onClick = { onOpenApp(app) },
                     modifier = Modifier
@@ -345,9 +311,8 @@ private fun FeaturedBannersStrip(
             items(apps, key = { "banner-${it.id}" }) { app ->
                 FeaturedVisualBannerCard(
                     app = app,
-                    daemon = daemon,
+                    screenshot = screenshots[app.id],
                     mediaLoader = mediaLoader,
-                    loadRemoteScreenshots = loadRemoteScreenshots,
                     locale = locale,
                     onClick = { onOpenApp(app) },
                     modifier = Modifier
@@ -368,9 +333,8 @@ private fun FeaturedBannersStrip(
 @Composable
 private fun FeaturedVisualBannerCard(
     app: ComponentSummary,
-    daemon: SilexCatalogDaemon,
+    screenshot: Screenshot?,
     mediaLoader: StoreMediaLoader,
-    loadRemoteScreenshots: Boolean,
     locale: LocalePreference,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -380,15 +344,9 @@ private fun FeaturedVisualBannerCard(
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
 
-    var screenshotBitmap by remember(app.id, loadRemoteScreenshots) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(app.id, loadRemoteScreenshots) {
-        if (!loadRemoteScreenshots) {
-            screenshotBitmap = null
-            return@LaunchedEffect
-        }
-        val detail = daemon.loadComponentDetail(app.id)
-        screenshotBitmap = detail?.defaultScreenshot()?.let { mediaLoader.loadBanner(it) }
+    var screenshotBitmap by remember(screenshot, mediaLoader) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(screenshot, mediaLoader) {
+        if (screenshot != null) screenshotBitmap = mediaLoader.loadBanner(screenshot)
     }
 
     val title = app.localizedName(locale)

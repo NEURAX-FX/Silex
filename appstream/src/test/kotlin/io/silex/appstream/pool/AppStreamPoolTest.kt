@@ -2,6 +2,8 @@ package io.silex.appstream.pool
 
 import io.silex.appstream.discovery.AppStreamDiscovery
 import io.silex.appstream.discovery.DiscoveryOptions
+import io.silex.appstream.io.CompressionFormat
+import io.silex.appstream.io.DecompressorRegistry
 import io.silex.appstream.locale.LocalePreference
 import io.silex.appstream.media.IconResolver
 import io.silex.appstream.media.ResolvedIcon
@@ -9,11 +11,14 @@ import io.silex.appstream.merge.MergeStrategy
 import io.silex.appstream.model.BundleType
 import io.silex.appstream.model.ComponentType
 import io.silex.appstream.model.MetadataScope
+import io.silex.appstream.parser.AppStreamXmlParser
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlin.test.*
 
 class AppStreamPoolTest {
@@ -76,6 +81,42 @@ class AppStreamPoolTest {
         val obsAgain = pool.getComponent("com.obsproject.Studio")
         assertSame(obs, obsAgain)
         assertEquals(beforeHits + 1, pool.cacheStats().hits)
+    }
+
+    @Test
+    fun `batch reads one gzip stream and preserves aliases, missing positions and cache hits`(@TempDir dir: Path) {
+        val xml = """
+            <components origin="demo">
+              <component type="desktop-application"><id>a.desktop</id><name>A</name>
+                <screenshots><screenshot type="default"><image>https://example.org/a.png</image></screenshot></screenshots>
+              </component>
+              <component type="desktop-application"><id>b</id><name>B</name></component>
+              <component type="desktop-application"><id>c</id><name>C</name></component>
+              <component type="desktop-application"><id>d</id><name>D</name></component>
+            </components>
+        """.trimIndent()
+        GZIPOutputStream(Files.newOutputStream(dir.resolve("apps.xml.gz"))).use { it.write(xml.toByteArray()) }
+        var opens = 0
+        val codecs = DecompressorRegistry().apply {
+            register(CompressionFormat.GZIP) { input ->
+                opens++
+                GZIPInputStream(input)
+            }
+        }
+        val pool = AppStreamPool(
+            PoolOptions(discoveryOptions = DiscoveryOptions.customOnly(catalogDirs = listOf(dir)), normalizeDesktopIds = true),
+            AppStreamXmlParser(codecs),
+        )
+        pool.refresh()
+        opens = 0
+        val details = pool.getComponents(listOf("d", "a", "missing", "c", "a.desktop", "b"))
+        assertEquals(listOf("D", "A", null, "C", "A", "B"), details.map { it?.name?.defaultValue })
+        assertEquals("https://example.org/a.png", details[1]?.defaultScreenshot()?.preferredSourceImage()?.url)
+        assertSame(details[1], details[4])
+        assertEquals(1, opens)
+        assertSame(details[1], pool.getComponent("a.desktop"))
+        assertEquals(listOf(details[5], details[0]), pool.getComponents(listOf("b", "d")))
+        assertEquals(1, opens)
     }
 
     @Test
@@ -166,6 +207,10 @@ class AppStreamPoolTest {
             )
         ).apply { refresh() }
         assertEquals(2, separatedPool.getSummariesById("org.example.AppA").size)
+        val variants = separatedPool.queryComponents(AppStreamQuery()).values.filter { it.id == "org.example.AppA" }
+        assertEquals(2, variants.size)
+        assertEquals(listOf("app-a-rpm"), variants.single { it.bundles.isEmpty() }.packageNames)
+        assertEquals(BundleType.FLATPAK, variants.single { it.bundles.isNotEmpty() }.bundles.single().type)
     }
 
     @Test

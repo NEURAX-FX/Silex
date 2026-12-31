@@ -21,6 +21,7 @@ import io.silex.appstream.model.ComponentSummary
 import io.silex.appstream.model.ComponentType
 import io.silex.appstream.model.IconType
 import io.silex.appstream.model.ParseDiagnostic
+import io.silex.appstream.model.Screenshot
 import io.silex.appstream.model.SourceMetadata
 import io.silex.appstream.pool.AppStreamPool
 import io.silex.appstream.pool.AppStreamQuery
@@ -28,6 +29,7 @@ import io.silex.appstream.pool.LoadingMode
 import io.silex.appstream.pool.PoolOptions
 import io.silex.appstream.pool.QueryResult
 import io.silex.appstream.pool.RefreshReport
+import io.silex.appstream.pool.ScoredItem
 import io.silex.appstream.pool.SortOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -256,7 +258,8 @@ class SilexCatalogDaemon(
         return candidates
             .asSequence()
             .filter { !it.localizedSummary(localePreference).isNullOrBlank() }
-            .sortedByDescending { summary ->
+            // Resolving local icons touches the filesystem. Score once, not on every comparison.
+            .map { summary ->
                 var score = 0
                 if (summary.id in CURATED_SPOTLIGHT_IDS) score += 120
                 val bestIcon = IconResolver.resolveBest(summary, preferredSizePx = 128)
@@ -271,9 +274,11 @@ class SilexCatalogDaemon(
                 if (summary.origins.size >= 2) score += 15
                 if (summary.categories.isNotEmpty()) score += 10
                 if (summary.name.resolve(localePreference) != summary.name.defaultValue) score += 8
-                score
+                ScoredItem(summary, score)
             }
+            .sortedByDescending { it.score }
             .take(limit)
+            .map { it.item }
             .toList()
     }
 
@@ -284,6 +289,15 @@ class SilexCatalogDaemon(
         _snapshot.value = _snapshot.value.copy(cacheStats = pool.cacheStats())
         component
     }
+
+    internal suspend fun loadBannerScreenshots(apps: List<ComponentSummary>): Map<String, Screenshot?> =
+        withContext(Dispatchers.IO) {
+            val details = pool.getComponents(apps.map { it.id })
+            _snapshot.value = _snapshot.value.copy(cacheStats = pool.cacheStats())
+            buildMap {
+                for ((index, app) in apps.withIndex()) put(app.id, details[index]?.defaultScreenshot())
+            }
+        }
 
     fun getAddonsFor(componentId: String): List<ComponentSummary> = pool.getAddonsFor(componentId)
 

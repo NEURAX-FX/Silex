@@ -247,54 +247,69 @@ class AppStreamPool(
      * In [LoadingMode.LAZY], checks the bounded LRU cache first and on miss streams ONLY the
      * contributing source files with `targetComponentIds` filtering before caching the merged result.
      */
-    fun getComponent(idOrKey: String): Component? {
-        val (key, eagerHit, sourcesAndIds) = lock.read {
-            val resolvedKey = resolveKeysForId(idOrKey).firstOrNull() ?: return null
-            if (options.loadingMode == LoadingMode.EAGER) {
-                return@read Triple(resolvedKey, mergedFullComponents[resolvedKey], null)
-            }
-            val paths = keyToSources[resolvedKey]?.mapNotNull { sourceRecords[it] }
-                ?.sortedBy { it.discovered.discoveryOrder }
-                .orEmpty()
-            val candidateIds = LinkedHashSet<String>()
-            for (rec in paths) {
-                rec.summariesByKey[resolvedKey]?.forEach { candidateIds.add(it.id) }
-            }
-            Triple(resolvedKey, null, Pair(paths, candidateIds))
-        }
+    fun getComponent(idOrKey: String): Component? = getComponents(listOf(idOrKey)).single()
 
-        if (eagerHit != null) return eagerHit
-        val (contributingRecords, candidateIds) = sourcesAndIds ?: return null
-        if (contributingRecords.isEmpty() || candidateIds.isEmpty()) return null
+    private class PendingDetail(val summary: ComponentSummary) {
+        val positions = mutableListOf<Int>()
+        val entries = mutableListOf<Component>()
+    }
 
-        return detailCache.getOrPut(key) {
-            val targetOpts = ParserOptions(
-                localeFilter = options.localeFilter,
-                parseMode = ParseMode.FULL,
-                targetComponentIds = candidateIds,
-                captureUnknownElements = options.captureUnknownElements,
-            )
-            val entries = mutableListOf<Component>()
-            for (rec in contributingRecords) {
-                parser.streamFile(
-                    path = rec.discovered.path,
-                    sourceMetadata = rec.enrichedMetadata,
-                    options = targetOpts,
-                ) { component ->
-                    val compKey = ComponentMerger.canonicalKey(
-                        id = component.id,
-                        bundles = component.bundles,
-                        origin = component.origin,
-                        strategy = options.mergeStrategy,
-                        normalizeDesktopId = options.normalizeDesktopIds,
-                    )
-                    if (compKey == key) {
-                        entries.add(component)
-                    }
+    private class DetailSource(val record: SourceRecord) {
+        val ids = HashSet<String>()
+    }
+
+    /** Resolves IDs or pool keys in request order, preserving duplicates and nulls for missing IDs.
+     * Each source needed by uncached components is streamed at most once per batch. */
+    fun getComponents(idsOrKeys: List<String>): List<Component?> {
+        if (idsOrKeys.isEmpty()) return emptyList()
+        val results = ArrayList<Component?>(idsOrKeys.size)
+        val pending = LinkedHashMap<String, PendingDetail>()
+        val sources = LinkedHashMap<Path, DetailSource>()
+        lock.read {
+            for ((index, id) in idsOrKeys.withIndex()) {
+                val key = resolveKeysForId(id).firstOrNull()
+                if (key == null || options.loadingMode == LoadingMode.EAGER) {
+                    results.add(key?.let { mergedFullComponents[it] })
+                    continue
                 }
+                val cached = detailCache[key]
+                results.add(cached)
+                if (cached != null) continue
+                val request = pending.getOrPut(key) {
+                    for (path in keyToSources.getValue(key)) {
+                        val source = sources.getOrPut(path) { DetailSource(sourceRecords.getValue(path)) }
+                        source.record.summariesByKey.getValue(key).mapTo(source.ids) { it.id }
+                    }
+                    PendingDetail(mergedSummaries.getValue(key))
+                }
+                request.positions.add(index)
             }
-            ComponentMerger.mergeComponents(entries)
         }
+        if (pending.isEmpty()) return results
+
+        // Do not hold the index lock while decompressing or parsing a catalog.
+        for (source in sources.values.sortedBy { it.record.discovered.discoveryOrder }) {
+            parser.streamFile(
+                path = source.record.discovered.path,
+                sourceMetadata = source.record.enrichedMetadata,
+                options = ParserOptions(
+                    localeFilter = options.localeFilter,
+                    targetComponentIds = source.ids,
+                    captureUnknownElements = options.captureUnknownElements,
+                ),
+            ) { component ->
+                pending[canonicalKey(component)]?.entries?.add(component)
+            }
+        }
+        for ((key, request) in pending) {
+            val merged = ComponentMerger.mergeComponents(request.entries) ?: continue
+            for (index in request.positions) results[index] = merged
+            lock.read {
+                // A refresh during the scan must not repopulate an invalidated cache entry.
+                if (mergedSummaries[key] === request.summary) detailCache.put(key, merged)
+            }
+        }
+        return results
     }
 
     /**
@@ -347,8 +362,11 @@ class AppStreamPool(
      */
     fun queryComponents(query: AppStreamQuery): QueryResult<Component> {
         val summaryResult = query(query)
-        val materialized = summaryResult.items.mapNotNull { scored ->
-            getComponent(scored.item.id)?.let { ScoredItem(it, scored.score) }
+        val keys = summaryResult.items.map { (item) ->
+            ComponentMerger.canonicalKey(item.id, item.bundles, item.origin, options.mergeStrategy, options.normalizeDesktopIds)
+        }
+        val materialized = getComponents(keys).mapIndexedNotNull { index, component ->
+            component?.let { ScoredItem(it, summaryResult.items[index].score) }
         }
         return QueryResult(
             items = materialized,
@@ -423,6 +441,10 @@ class AppStreamPool(
 
     // --- Internal helpers ---
 
+    private fun canonicalKey(component: Component): String = ComponentMerger.canonicalKey(
+        component.id, component.bundles, component.origin, options.mergeStrategy, options.normalizeDesktopIds,
+    )
+
     private fun parseSource(discovered: DiscoveredSource, parserOpts: ParserOptions): SourceRecord {
         val summaries = LinkedHashMap<String, MutableList<ComponentSummary>>()
         val fulls = if (options.loadingMode == LoadingMode.EAGER) {
@@ -438,13 +460,7 @@ class AppStreamPool(
             options = parserOpts,
             onDiagnostic = { diagnostics.add(it) },
         ) { component ->
-            val key = ComponentMerger.canonicalKey(
-                id = component.id,
-                bundles = component.bundles,
-                origin = component.origin,
-                strategy = options.mergeStrategy,
-                normalizeDesktopId = options.normalizeDesktopIds,
-            )
+            val key = canonicalKey(component)
             summaries.getOrPut(key) { mutableListOf() }.add(component.toSummary())
             fulls?.getOrPut(key) { mutableListOf() }?.add(component)
         }

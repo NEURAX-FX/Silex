@@ -49,7 +49,7 @@ jobs:
         run: |
           ./gradlew --no-daemon --max-workers=1 --console=plain \
             -Psilex.imageBuilderHeap=8g -Psilex.imageBuilderThreads=4 \
-            :nativeTest :backend:test :desktop:test :desktop:linuxNativeDistribution
+            :nativeTest :appstream:test :backend:test :desktop:test :desktop:linuxNativeDistribution
       - name: Start the packaged Native Image
         working-directory: desktop/build/distributions/silex
         run: timeout 90 bin/silex-desktop --daemon-smoke

@@ -48,6 +48,7 @@ class SilexCatalogDaemonTest {
                 <summary>Demo desktop application</summary>
                 <categories><category>Utility</category></categories>
                 <description><p>Streaming parsed description.</p></description>
+                <screenshots><screenshot type="default"><image>https://example.org/demo.png</image></screenshot></screenshots>
               </component>
             </components>
             """.trimIndent(),
@@ -78,6 +79,8 @@ class SilexCatalogDaemonTest {
             // Second load hits LRU cache
             daemon.loadComponentDetail("org.silex.DemoApp")
             assertEquals(1L, daemon.snapshot.value.cacheStats.hits)
+            val shots = daemon.loadBannerScreenshots(featured)
+            assertEquals("https://example.org/demo.png", shots["org.silex.DemoApp"]?.preferredSourceImage()?.url)
 
             // Drop a second catalog file and wait for Nucleus FsWatcher to auto-refresh the pool
             val cat2 = dir.resolve("extra.xml")
