@@ -93,25 +93,26 @@ val nativeRoot = rootProject.layout.projectDirectory.dir("native")
 tasks.register<Sync>("linuxNativeDistribution") {
     group = "distribution"
     description = "Stage a relocatable Linux native application with its transaction plugins"
-    dependsOn("nativeImageCompile", ":nativeBuild")
+    dependsOn("createGraalvmNativeDistributable", ":nativeBuild")
     into(layout.buildDirectory.dir("distributions/silex"))
     into("bin") {
-        from({ tasks.getByName("nativeImageCompile").outputs.files }) {
-            include("**/silex-desktop", "**/*.so", "**/*.so.*")
-            eachFile { path = name }
-            includeEmptyDirs = false
-        }
-        from(layout.buildDirectory.dir("compose/tmp/main/graalvm/nucleus-natives/libs")) {
-            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-        }
+        // Nucleus patches RPATH and places Skiko under lib/ relative to java.home.
+        from({ (tasks.getByName("copyGraalvmBinaryToOutput") as Copy).destinationDir })
         from(nativeRoot.file("zig-out/bin/silex-appimage-worker"))
+        filesMatching(listOf("silex-desktop", "silex-appimage-worker")) {
+            permissions { unix("rwxr-xr-x") }
+        }
     }
     into("lib") {
         from(nativeRoot.dir("zig-out/lib")) { include("libsilex.so", "libsx-dnf5.so", "libsx-appimage.so") }
     }
     doLast {
-        check(destinationDir.resolve("bin/silex-desktop").canExecute())
-        check(destinationDir.resolve("bin/silex-appimage-worker").canExecute())
+        for (name in listOf("silex-desktop", "silex-appimage-worker")) {
+            check(destinationDir.resolve("bin/$name").canExecute()) { "Missing executable: bin/$name" }
+        }
+        check(destinationDir.resolve("bin/lib").listFiles().orEmpty().any { it.name.startsWith("libskiko-") }) {
+            "Missing Skiko runtime in bin/lib"
+        }
     }
 }
 

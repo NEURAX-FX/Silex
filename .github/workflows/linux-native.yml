@@ -41,7 +41,7 @@ jobs:
         run: |
           test "$(uname -m)" = '${{ matrix.arch }}'
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev libarchive-dev \
+          sudo apt-get install -y --no-install-recommends build-essential patchelf zlib1g-dev libarchive-dev \
             libsystemd-dev libcurl4-openssl-dev libssl-dev libgl1 libegl1 libfontconfig1 \
             libxkbcommon0 libwayland-client0 squashfs-tools genisoimage librsvg2-bin zsync
       - name: Test plugins and build Desktop
