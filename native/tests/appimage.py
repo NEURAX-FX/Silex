@@ -32,6 +32,7 @@ core.sx_execute.argtypes = [ptr, ct.c_uint64]
 plugin = ptr()
 rows, logs, ranges = [], [], []
 interrupt = False
+resume_prefix = 8192
 
 @ct.CFUNCTYPE(None, ptr, ct.POINTER(Event))
 def receive(_, arg):
@@ -46,7 +47,6 @@ class Server(BaseHTTPRequestHandler):
     def do_HEAD(self): self.serve(False)
     def do_GET(self): self.serve(True)
     def serve(self, send):
-        global interrupt
         data = (root / self.path[1:]).read_bytes()
         requested = self.headers.get('Range')
         if send: ranges.append((self.path, requested))
@@ -55,13 +55,16 @@ class Server(BaseHTTPRequestHandler):
             self.send_response(206)
             self.send_header('Content-Range', f'bytes {first}-{last}/{len(data)}')
             data = data[first:last+1]
+            # A failure in any other part could cancel the batch before byte zero arrives.
+            cut_prefix = self.path == '/resume' and interrupt and first == 0
         else:
             self.send_response(200)
+            cut_prefix = False
         self.send_header('Content-Length', str(len(data)))
         self.send_header('ETag', '"fixture"')
         self.end_headers()
         if send:
-            if self.path == '/resume' and interrupt: data = data[:8192]
+            if cut_prefix: data = data[:resume_prefix]
             try: self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError): pass
 
@@ -155,7 +158,10 @@ with tempfile.TemporaryDirectory() as tmp:
     interrupt=False
     ranges.clear()
     change(3,url+'/resume','4')
-    assert current.read_bytes()==one.read_bytes() and any(r and not r.startswith('bytes=0-') for _,r in ranges) and not any(r and r.startswith('bytes=0-') for _,r in ranges),ranges
+    assert current.read_bytes() == one.read_bytes()
+    resumed = [r for path, r in ranges if path == '/resume']
+    assert resumed and all(resumed), ranges
+    assert min(int(r[6:].split('-')[0]) for r in resumed) == resume_prefix, ranges
     assert change(3,two,'5',fail=True,mutate=lambda:two.write_bytes(one.read_bytes()))==5
     assert current.read_bytes()==one.read_bytes()
     change(2)
