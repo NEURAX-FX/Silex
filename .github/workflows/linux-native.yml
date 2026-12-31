@@ -1,0 +1,70 @@
+name: Linux Native Image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/native-linux]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+          - runner: ubuntu-24.04
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    name: Linux ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
+        with:
+          java-version: '25.0.2'
+          distribution: graalvm-community
+          cache: gradle
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: '0.16.0'
+      - name: Install build and AppImage test dependencies
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev libarchive-dev \
+            libsystemd-dev libcurl4-openssl-dev libssl-dev libgl1 libegl1 libfontconfig1 \
+            libxkbcommon0 libwayland-client0 squashfs-tools genisoimage librsvg2-bin zsync
+      - name: Test plugins and build Desktop
+        run: |
+          ./gradlew --no-daemon --max-workers=1 --console=plain \
+            -Psilex.imageBuilderHeap=8g -Psilex.imageBuilderThreads=4 \
+            :nativeTest :backend:test :desktop:test :desktop:linuxNativeDistribution
+      - name: Exercise installed libraries, Worker and Native Image
+        run: |
+          dist="$PWD/desktop/build/distributions/silex"
+          SILEX_TEST_LIB="$dist/lib" python3 native/tests/appimage.py
+          cd "$dist"
+          timeout 90 bin/silex-desktop --daemon-smoke
+      - name: Archive executable files and symlinks
+        working-directory: desktop/build/distributions
+        run: |
+          name=silex-linux-${{ matrix.arch }}.tar.gz
+          tar -czf "$name" silex
+          sha256sum "$name" > "$name.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: silex-linux-${{ matrix.arch }}
+          path: desktop/build/distributions/silex-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

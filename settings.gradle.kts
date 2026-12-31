@@ -19,3 +19,4 @@ rootProject.name = "silex"
 include(":appstream")
 include(":examples")
 include(":desktop")
+include(":backend")

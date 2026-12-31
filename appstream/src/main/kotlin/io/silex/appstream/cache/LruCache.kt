@@ -23,8 +23,11 @@ data class CacheStats(
  */
 class LruCache<K, V>(
     val capacity: Int,
+    private val maxBytes: Long = Long.MAX_VALUE,
+    private val bytes: (V) -> Long = { 0L },
 ) {
     init {
+        require(maxBytes >= 0)
         require(capacity >= 0) { "LRU cache capacity must be non-negative, got $capacity" }
     }
 
@@ -33,12 +36,22 @@ class LruCache<K, V>(
     private val misses = AtomicLong(0)
     private val evictions = AtomicLong(0)
 
-    private val map = object : LinkedHashMap<K, V>(minOf(capacity, 64), 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
-            val evict = size > capacity
-            if (evict) evictions.incrementAndGet()
-            return evict
+    private val map = LinkedHashMap<K, V>(minOf(capacity, 64), 0.75f, true)
+    private var usedBytes = 0L
+
+    private fun insert(key: K, value: V) {
+        val weight = bytes(value)
+        require(weight >= 0)
+        map.remove(key)?.let { usedBytes -= bytes(it) }
+        if (weight > maxBytes) return
+        while (map.size >= capacity || usedBytes > maxBytes - weight) {
+            val eldest = map.entries.iterator()
+            usedBytes -= bytes(eldest.next().value)
+            eldest.remove()
+            evictions.incrementAndGet()
         }
+        map[key] = value
+        usedBytes += weight
     }
 
     operator fun get(key: K): V? {
@@ -55,9 +68,7 @@ class LruCache<K, V>(
 
     fun put(key: K, value: V) {
         if (capacity == 0) return
-        lock.withLock {
-            map[key] = value
-        }
+        lock.withLock { insert(key, value) }
     }
 
     fun getOrPut(key: K, loader: () -> V?): V? {
@@ -74,28 +85,30 @@ class LruCache<K, V>(
         misses.incrementAndGet()
         val loaded = loader() ?: return null
         lock.withLock {
-            map.putIfAbsent(key, loaded) ?: loaded
-            return map[key] ?: loaded
+            map[key]?.let { return it }
+            insert(key, loaded)
+            return loaded
         }
     }
 
     fun invalidate(key: K) {
         if (capacity == 0) return
         lock.withLock {
-            map.remove(key)
+            map.remove(key)?.let { usedBytes -= bytes(it) }
         }
     }
 
     fun invalidateAll(keys: Collection<K>) {
         if (capacity == 0 || keys.isEmpty()) return
         lock.withLock {
-            for (k in keys) map.remove(k)
+            for (k in keys) map.remove(k)?.let { usedBytes -= bytes(it) }
         }
     }
 
     fun clear() {
         lock.withLock {
             map.clear()
+            usedBytes = 0
         }
     }
 

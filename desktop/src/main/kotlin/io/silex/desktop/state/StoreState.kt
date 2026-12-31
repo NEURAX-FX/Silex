@@ -44,6 +44,10 @@ object StoreCategories {
  * - L3: Diagnostics (nested strictly under Settings -> Advanced -> Diagnostics)
  */
 sealed interface StoreRoute {
+    enum class Manage(val label: String) : StoreRoute {
+        Installed("已安装"), Updates("可用更新"), Import("导入 AppImage"), Queue("任务队列")
+    }
+    data class Package(val backend: String, val name: String) : StoreRoute
     data object Discover : StoreRoute
     data class Category(val categoryId: String, val label: String) : StoreRoute
     data class Search(val query: String) : StoreRoute
@@ -190,7 +194,7 @@ class StoreNavigator(
     }
 
     private fun isChildRoute(route: StoreRoute): Boolean =
-        route is StoreRoute.AppDetail || route is StoreRoute.Diagnostics
+        route is StoreRoute.AppDetail || route is StoreRoute.Diagnostics || route is StoreRoute.Package
 
     fun resetFilters(desktopAppsOnly: Boolean = true) {
         filter = CatalogFilter(desktopAppsOnly = desktopAppsOnly)

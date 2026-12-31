@@ -80,6 +80,10 @@ private val viewModeOptions = listOf(
 
 private val shortcutRows = listOf(
     "Ctrl + F" to "搜索软件",
+    "Ctrl + J" to "查看任务队列",
+    "Ctrl + P" to "管理已安装软件",
+    "Ctrl + U" to "检查更新",
+    "Ctrl + I" to "导入 AppImage",
     "Alt + ← / →" to "后退 / 前进",
     "F5 / Ctrl + R" to "刷新软件目录",
     "Ctrl + 1 ~ 4" to "切换导航页面",
@@ -91,6 +95,7 @@ private val shortcutRows = listOf(
  */
 @Composable
 fun SourcesPage(
+    transactions: io.silex.backend.Transactions,
     snapshot: DaemonSnapshot,
     listState: LazyListState,
     onRefreshNow: () -> Unit,
@@ -150,6 +155,7 @@ fun SourcesPage(
                 }
             }
 
+            item(key = "package-sources") { PackageSources(transactions) }
             if (groupedSources.isEmpty()) {
                 item(key = "sources-empty") {
                     PlaceholderMessage(

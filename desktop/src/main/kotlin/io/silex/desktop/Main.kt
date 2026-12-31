@@ -20,6 +20,7 @@ import dev.nucleusframework.window.NucleusDecoratedWindowTheme
 import dev.nucleusframework.window.TitleBar
 import dev.nucleusframework.window.WindowAppearance
 import dev.nucleusframework.window.WindowAppearanceMode
+import io.silex.backend.NativeTransactions
 import io.silex.desktop.daemon.SilexCatalogDaemon
 import io.silex.desktop.media.StoreMediaLoader
 import io.silex.desktop.state.DesktopPreferencesStore
@@ -56,12 +57,15 @@ private fun runDesktopUi(args: Array<String>) = nucleusApplication(args = args) 
     var preferences by remember { mutableStateOf(prefsStore.load()) }
     val daemon = remember { SilexCatalogDaemon() }
     val mediaLoader = remember { StoreMediaLoader() }
+    val transactions = remember { NativeTransactions() }
+    var closeBlocked by remember { mutableStateOf(false) }
 
     DisposableEffect(daemon) {
         daemon.start(enableAutoWatch = preferences.autoWatchDaemon)
         onDispose {
             daemon.close()
             mediaLoader.clearCaches()
+            transactions.close()
         }
     }
 
@@ -118,7 +122,11 @@ private fun runDesktopUi(args: Array<String>) = nucleusApplication(args = args) 
             titleBarStyle = titleBarStyle,
         ) {
             DecoratedWindow(
-                onCloseRequest = {
+                onCloseRequest = close@{
+                    if (transactions.state.value.busy) {
+                        closeBlocked = true
+                        return@close
+                    }
                     val w = windowState.size.width.value.toInt().coerceIn(720, 3840)
                     val h = windowState.size.height.value.toInt().coerceIn(520, 2160)
                     prefsStore.save(preferences.copy(windowWidthDp = w, windowHeightDp = h))
@@ -142,6 +150,9 @@ private fun runDesktopUi(args: Array<String>) = nucleusApplication(args = args) 
                     )
                 }
                 SilexStoreShell(
+                    transactions = transactions,
+                    closeBlocked = closeBlocked,
+                    onCloseNotice = { closeBlocked = false },
                     daemon = daemon,
                     mediaLoader = mediaLoader,
                     preferences = preferences,

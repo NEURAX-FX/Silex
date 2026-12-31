@@ -33,7 +33,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    maxHeapSize = "512m"
+    maxHeapSize = "256m"
     maxParallelForks = 1
     testLogging {
         events("passed", "skipped", "failed")

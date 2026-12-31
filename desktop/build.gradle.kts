@@ -25,10 +25,12 @@ kotlin {
 
 dependencies {
     implementation(project(":appstream"))
+    implementation(project(":backend"))
     implementation(libs.compose.runtime)
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
     implementation(libs.coroutines.core)
+    implementation(libs.serialization.json)
 
     // Nucleus Framework 3.0.10 (Tao no-AWT windowing + Linux OS integration)
     implementation(libs.nucleus.application)
@@ -52,6 +54,8 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
+val imageBuilderHeap = providers.gradleProperty("silex.imageBuilderHeap").orElse("1280m")
+val imageBuilderThreads = providers.gradleProperty("silex.imageBuilderThreads").orElse("1")
 nucleus.application {
     mainClass = "io.silex.desktop.MainKt"
 
@@ -68,20 +72,52 @@ nucleus.application {
 
     graalvm {
         isEnabled = true
+        toolchain { autoDownload.set(false) }
         javaLanguageVersion = 25
         imageName = "silex-desktop"
         optimization = NativeImageOptimization.SIZE
         buildArgs.addAll(
             "-H:+AddAllCharsets",
-            "-J-Xmx1536m",
-            "--parallelism=2",
+            "-J-Xmx${imageBuilderHeap.get()}",
+            "-J-XX:ActiveProcessorCount=${imageBuilderThreads.get()}",
+            "--parallelism=${imageBuilderThreads.get()}",
+            "-R:MaxHeapSize=64m",
+            "-R:MaxNewSize=8m",
+            "-R:MaxHeapFree=4m",
         )
+    }
+}
+
+val nativeRoot = rootProject.layout.projectDirectory.dir("native")
+
+tasks.register<Sync>("linuxNativeDistribution") {
+    group = "distribution"
+    description = "Stage a relocatable Linux native application with its transaction plugins"
+    dependsOn("nativeImageCompile", ":nativeBuild")
+    into(layout.buildDirectory.dir("distributions/silex"))
+    into("bin") {
+        from({ tasks.getByName("nativeImageCompile").outputs.files }) {
+            include("**/silex-desktop", "**/*.so", "**/*.so.*")
+            eachFile { path = name }
+            includeEmptyDirs = false
+        }
+        from(layout.buildDirectory.dir("compose/tmp/main/graalvm/nucleus-natives/libs")) {
+            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        }
+        from(nativeRoot.file("zig-out/bin/silex-appimage-worker"))
+    }
+    into("lib") {
+        from(nativeRoot.dir("zig-out/lib")) { include("libsilex.so", "libsx-dnf5.so", "libsx-appimage.so") }
+    }
+    doLast {
+        check(destinationDir.resolve("bin/silex-desktop").canExecute())
+        check(destinationDir.resolve("bin/silex-appimage-worker").canExecute())
     }
 }
 
 tasks.test {
     useJUnitPlatform()
-    maxHeapSize = "512m"
+    maxHeapSize = "256m"
     maxParallelForks = 1
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     testLogging {

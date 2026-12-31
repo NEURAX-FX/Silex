@@ -58,6 +58,8 @@ import io.silex.desktop.theme.LocalReducedMotion
 import io.silex.desktop.theme.StoreMotion
 import io.silex.desktop.theme.StoreTokens
 import io.silex.desktop.ui.DialogFocus
+import io.silex.backend.Transactions
+import io.silex.desktop.state.StoreRoute
 import io.silex.desktop.ui.components.AppIconView
 import io.silex.desktop.ui.components.AppListRow
 import io.silex.desktop.ui.components.DesktopActionButton
@@ -96,6 +98,8 @@ private val releaseDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyy
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppDetailPage(
+    transactions: Transactions,
+    navigate: (StoreRoute) -> Unit,
     componentId: String,
     daemon: SilexCatalogDaemon,
     revision: Long,
@@ -200,6 +204,8 @@ fun AppDetailPage(
         }
     }
     val ctaLabel = if (copiedButtonActive) "已复制" else "复制安装命令"
+    val rpm = activeChoice?.rpm
+    val packageAction = rpm?.let { rememberPackageAction(transactions, it, navigate) }
 
     val tabs = remember { listOf("概览", "版本历史", "技术信息") }
 
@@ -266,14 +272,20 @@ fun AppDetailPage(
 
                         if (activeChoice != null) {
                             DesktopActionButton(
-                                text = ctaLabel,
-                                onClick = copyActiveCommand,
+                                text = packageAction?.label ?: ctaLabel,
+                                onClick = packageAction?.click ?: copyActiveCommand,
+                                enabled = packageAction?.enabled ?: true,
                                 primary = true,
                                 pill = true,
                             )
                         }
                     }
 
+                    if (rpm != null) {
+                        TaskRow(packageAction?.status.orEmpty(), "") {
+                            DesktopActionButton("版本与操作", { navigate(StoreRoute.Package("dnf5", rpm)) })
+                        }
+                    }
                     // Show source switcher only when multiple installation sources exist
                     if (distributionChoices.size > 1) {
                         Row(
@@ -628,8 +640,9 @@ fun AppDetailPage(
                     }
                     if (activeChoice != null) {
                         SileoPillButton(
-                            text = ctaLabel,
-                            onClick = copyActiveCommand,
+                            text = packageAction?.label ?: ctaLabel,
+                            onClick = packageAction?.click ?: copyActiveCommand,
+                            enabled = packageAction?.enabled ?: true,
                             prominent = true,
                             compact = true,
                         )
@@ -704,12 +717,13 @@ private fun RelatedAppsSection(
 private data class DistributionChoice(
     val label: String,
     val installCommand: String,
+    val rpm: String? = null,
 )
 
 private fun buildDistributionChoices(comp: Component): List<DistributionChoice> = buildList {
-    if (comp.packageNames.isNotEmpty()) {
-        val pkgs = comp.packageNames.joinToString(" ")
-        add(DistributionChoice(label = "系统软件源", installCommand = "sudo dnf install $pkgs"))
+    for (pkg in comp.packageNames.distinct()) {
+        val label = if (comp.packageNames.size == 1) "系统软件源" else pkg
+        add(DistributionChoice(label, "", rpm = pkg))
     }
     comp.bundles.forEach { bundle ->
         when (bundle.type) {

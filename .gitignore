@@ -6,6 +6,8 @@ build/
 !gradle/wrapper/gradle-wrapper.jar
 
 # Native Image & Packaging
+.zig-cache/
+zig-out/
 *.native
 appstream-cli
 out/

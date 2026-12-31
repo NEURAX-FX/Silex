@@ -1,0 +1,11 @@
+[
+  {
+    "name": "io.silex.backend.NativeCalls",
+    "methods": [
+      {
+        "name": "accept",
+        "parameterTypes": ["int", "int", "int", "int", "int", "int", "byte[]", "byte[]", "byte[]", "byte[]", "byte[]", "long", "long", "long", "long"]
+      }
+    ]
+  }
+]

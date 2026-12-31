@@ -23,7 +23,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Duration
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure-Skiko, zero-AWT async media & icon loader backed by bounded LRU caches.
@@ -44,10 +43,16 @@ class StoreMediaLoader(
         data object Missing : CacheEntry
     }
 
-    private val iconCache = LruCache<String, CacheEntry>(iconCacheCapacity)
-    private val screenshotCache = LruCache<String, CacheEntry>(screenshotCacheCapacity)
-    private val stockPathCache = ConcurrentHashMap<String, Path>()
-    private val stockMissCache = ConcurrentHashMap.newKeySet<String>()
+    private fun decodedBytes(entry: CacheEntry): Long = when (entry) {
+        is CacheEntry.Loaded -> 4L * entry.bitmap.width * entry.bitmap.height
+        CacheEntry.Missing -> 0L
+    }
+
+    private val iconCache = LruCache<String, CacheEntry>(iconCacheCapacity, 6L * 1024 * 1024, ::decodedBytes)
+    private val screenshotCache = LruCache<String, CacheEntry>(screenshotCacheCapacity, 16L * 1024 * 1024, ::decodedBytes)
+    private val stockPathCache = LruCache<String, Path>(512)
+    private val stockMissCache = LruCache<String, Boolean>(512)
+    private val mediaIO = Dispatchers.IO.limitedParallelism(2)
 
     private val httpClient: HttpClient by lazy {
         HttpClient.newBuilder()
@@ -75,7 +80,7 @@ class StoreMediaLoader(
     suspend fun loadIcon(summary: ComponentSummary, sizePx: Int = 64): ImageBitmap? {
         val key = "${summary.id}@$sizePx"
         iconCache[key]?.let { return (it as? CacheEntry.Loaded)?.bitmap }
-        return withContext(Dispatchers.IO) {
+        return withContext(mediaIO) {
             iconCache[key]?.let { return@withContext (it as? CacheEntry.Loaded)?.bitmap }
             val candidates = IconResolver.resolveAll(summary, preferredSizePx = sizePx)
             val bitmap = decodeFirstCandidate(candidates, targetSizePx = sizePx)
@@ -87,7 +92,7 @@ class StoreMediaLoader(
     suspend fun loadIcon(component: Component, sizePx: Int = 96): ImageBitmap? {
         val key = "${component.id}@$sizePx"
         iconCache[key]?.let { return (it as? CacheEntry.Loaded)?.bitmap }
-        return withContext(Dispatchers.IO) {
+        return withContext(mediaIO) {
             iconCache[key]?.let { return@withContext (it as? CacheEntry.Loaded)?.bitmap }
             val candidates = IconResolver.resolveAll(component, preferredSizePx = sizePx)
             val bitmap = decodeFirstCandidate(candidates, targetSizePx = sizePx)
@@ -99,7 +104,7 @@ class StoreMediaLoader(
     suspend fun loadScreenshot(url: String): ImageBitmap? {
         if (!enableRemoteImages || url.isBlank()) return null
         screenshotCache[url]?.let { return (it as? CacheEntry.Loaded)?.bitmap }
-        return withContext(Dispatchers.IO) {
+        return withContext(mediaIO) {
             screenshotCache[url]?.let { return@withContext (it as? CacheEntry.Loaded)?.bitmap }
             val bitmap = fetchRemoteBitmap(url, maxBytes = MAX_SCREENSHOT_BYTES, svgSizePx = 640)
             screenshotCache.put(url, if (bitmap != null) CacheEntry.Loaded(bitmap) else CacheEntry.Missing)
@@ -114,20 +119,20 @@ class StoreMediaLoader(
     internal fun resolveStockThemeIconPath(themeIconName: String): Path? {
         if (themeIconName.isBlank()) return null
         stockPathCache[themeIconName]?.let { return it }
-        if (themeIconName in stockMissCache) return null
+        if (stockMissCache[themeIconName] == true) return null
 
         val direct = runCatching { Paths.get(themeIconName) }.getOrNull()
         if (direct != null && direct.isAbsolute && Files.isRegularFile(direct)) {
-            stockPathCache[themeIconName] = direct
+            stockPathCache.put(themeIconName, direct)
             return direct
         }
 
         val cleanName = themeIconName.removeSuffix(".png").removeSuffix(".svg")
         val found = searchIconDirectories(cleanName)
         if (found != null) {
-            stockPathCache[themeIconName] = found
+            stockPathCache.put(themeIconName, found)
         } else {
-            stockMissCache.add(themeIconName)
+            stockMissCache.put(themeIconName, true)
         }
         return found
     }
@@ -187,6 +192,7 @@ class StoreMediaLoader(
             Library.load()
             val skiaImage = Image.makeFromEncoded(bytes)
             try {
+                if (skiaImage.width.toLong() * skiaImage.height > 8_388_608L) return null
                 skiaImage.toComposeImageBitmap()
             } finally {
                 skiaImage.close()

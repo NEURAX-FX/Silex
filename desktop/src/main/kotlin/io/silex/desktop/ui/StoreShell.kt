@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -57,6 +58,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import io.silex.appstream.model.ComponentSummary
+import io.silex.backend.Transactions
+import io.silex.desktop.state.StoreRoute.Manage
+import io.silex.desktop.ui.pages.ManagementPage
+import io.silex.desktop.ui.pages.PackagePage
+import io.silex.desktop.ui.pages.QueueButton
+import io.silex.desktop.ui.pages.TransactionQuestion
+import top.yukonga.miuix.kmp.icon.symbol.Device
 import io.silex.desktop.daemon.DaemonStatus
 import io.silex.desktop.daemon.SilexCatalogDaemon
 import io.silex.desktop.media.StoreMediaLoader
@@ -119,6 +127,9 @@ import top.yukonga.miuix.kmp.utils.overScrollVertical
  */
 @Composable
 fun SilexStoreShell(
+    transactions: Transactions,
+    closeBlocked: Boolean,
+    onCloseNotice: () -> Unit,
     daemon: SilexCatalogDaemon,
     mediaLoader: StoreMediaLoader,
     preferences: DesktopPreferences,
@@ -147,6 +158,26 @@ fun SilexStoreShell(
     val searchFocusRequester = remember { FocusRequester() }
     var compactDrawerOpen by remember { mutableStateOf(false) }
     var watcherNoticeDismissed by remember { mutableStateOf(false) }
+    val navigate: (StoreRoute) -> Unit = remember {
+        { route ->
+            compactDrawerOpen = false
+            navigator.selectSection(route)
+        }
+    }
+    val pageFocus = remember { FocusRequester() }
+    val questionFocus = remember { DialogFocus(pageFocus) }
+    LaunchedEffect(navigator.currentRoute) {
+        if (navigator.currentRoute !is StoreRoute.Search && transactions.state.value.question == null) {
+            pageFocus.requestFocus()
+        }
+    }
+    TransactionQuestion(transactions, questionFocus)
+    LaunchedEffect(closeBlocked) {
+        if (closeBlocked) {
+            navigate(Manage.Queue)
+            onCloseNotice()
+        }
+    }
 
     LaunchedEffect(snapshot.watcherUnavailable) {
         if (!snapshot.watcherUnavailable) {
@@ -197,9 +228,14 @@ fun SilexStoreShell(
         contentWindowInsets = WindowInsets(0),
         modifier = modifier
             .fillMaxSize()
+            .then(questionFocus.background)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
+                    event.isCtrlPressed && event.key == Key.J -> { navigate(Manage.Queue); true }
+                    event.isCtrlPressed && event.key == Key.I -> { navigate(Manage.Import); true }
+                    event.isCtrlPressed && event.key == Key.U -> { navigate(Manage.Updates); true }
+                    event.isCtrlPressed && event.key == Key.P -> { navigate(Manage.Installed); true }
                     event.isCtrlPressed && event.key == Key.F -> {
                         navigator.sidebarCollapsed = false
                         compactDrawerOpen = true
@@ -254,7 +290,9 @@ fun SilexStoreShell(
                     }
                     else -> false
                 }
-            },
+            }
+            .focusRequester(pageFocus)
+            .focusable(),
     ) { _ ->
         val reducedMotion = LocalReducedMotion.current
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -286,6 +324,7 @@ fun SilexStoreShell(
                                     navigator.selectSection(StoreRoute.AllApps)
                                 },
                                 onSelectCategory = openCategory,
+                                onManage = { navigate(Manage.Installed) },
                                 onSelectSources = { navigator.selectSection(StoreRoute.Sources) },
                                 onSelectSettings = { navigator.selectSection(StoreRoute.Settings) },
                                 modifier = Modifier
@@ -306,6 +345,9 @@ fun SilexStoreShell(
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             StoreTopToolbar(
+                                transactions = transactions,
+                                onQueue = { navigate(Manage.Queue) },
+                                questionFocus = questionFocus,
                                 navigator = navigator,
                                 isWide = isWide,
                                 sidebarVisible = showSidebar,
@@ -461,6 +503,8 @@ fun SilexStoreShell(
                                     )
 
                                     is StoreRoute.AppDetail -> AppDetailPage(
+                                        transactions = transactions,
+                                        navigate = navigate,
                                         componentId = route.componentId,
                                         daemon = daemon,
                                         revision = snapshot.revision,
@@ -470,7 +514,10 @@ fun SilexStoreShell(
                                         onOpenCategory = openCategoryById,
                                     )
 
+                                    is Manage -> ManagementPage(route, transactions, navigate)
+                                    is StoreRoute.Package -> PackagePage(route, transactions, navigate)
                                     StoreRoute.Sources -> SourcesPage(
+                                        transactions = transactions,
                                         snapshot = snapshot,
                                         listState = sourcesListState,
                                         onRefreshNow = { daemon.triggerRefresh("sources-page") },
@@ -533,6 +580,7 @@ fun SilexStoreShell(
                                             compactDrawerOpen = false
                                         },
                                         onSelectCategory = openCategory,
+                                        onManage = { navigate(Manage.Installed) },
                                         onSelectSources = {
                                             navigator.selectSection(StoreRoute.Sources)
                                             compactDrawerOpen = false
@@ -557,6 +605,7 @@ fun SilexStoreShell(
                     val discoverIcon = remember { MiuixIcons.Symbol.Compass.toImageVector() }
                     val allAppsIcon = remember { MiuixIcons.Symbol.Store.toImageVector() }
                     val sourcesIcon = remember { MiuixIcons.Symbol.FilePackage.toImageVector() }
+                    val installedIcon = remember { MiuixIcons.Symbol.Device.toImageVector() }
                     val settingsIcon = remember { MiuixIcons.Symbol.AppSettings.toImageVector() }
                     val route = navigator.currentRoute
 
@@ -584,6 +633,12 @@ fun SilexStoreShell(
                             label = "全部",
                         )
                         NavigationBarItem(
+                            selected = route is Manage && route != Manage.Queue,
+                            onClick = { navigate(Manage.Installed) },
+                            icon = installedIcon,
+                            label = "管理",
+                        )
+                        NavigationBarItem(
                             selected = route is StoreRoute.Sources,
                             onClick = { navigator.selectSection(StoreRoute.Sources) },
                             icon = sourcesIcon,
@@ -604,6 +659,9 @@ fun SilexStoreShell(
 
 @Composable
 private fun StoreTopToolbar(
+    transactions: Transactions,
+    onQueue: () -> Unit,
+    questionFocus: DialogFocus,
     navigator: StoreNavigator,
     isWide: Boolean,
     sidebarVisible: Boolean,
@@ -691,6 +749,7 @@ private fun StoreTopToolbar(
             }
         }
 
+        QueueButton(transactions, onQueue, questionFocus.triggerModifier())
         IconButton(
             onClick = onRefresh,
             enabled = !isIndexing,
@@ -714,6 +773,7 @@ private fun StoreSidebar(
     onSelectDiscover: () -> Unit,
     onSelectAllApps: () -> Unit,
     onSelectCategory: (StoreCategory) -> Unit,
+    onManage: () -> Unit,
     onSelectSources: () -> Unit,
     onSelectSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -798,6 +858,14 @@ private fun StoreSidebar(
                 )
             }
 
+            item(key = "nav-manage") {
+                SidebarNavItem(
+                    label = "软件管理",
+                    icon = MiuixIcons.Symbol.Device,
+                    selected = currentRoute is Manage && currentRoute != Manage.Queue,
+                    onClick = onManage,
+                )
+            }
             item(key = "nav-cat-header") {
                 Text(
                     text = "分类",
@@ -932,6 +1000,8 @@ private fun routeTransitionKey(route: StoreRoute): Any = when (route) {
 }
 
 private fun routeLabel(route: StoreRoute): String = when (route) {
+    is Manage -> route.label
+    is StoreRoute.Package -> route.name
     StoreRoute.Discover -> "探索"
     StoreRoute.AllApps -> "全部软件"
     is StoreRoute.Category -> route.label
