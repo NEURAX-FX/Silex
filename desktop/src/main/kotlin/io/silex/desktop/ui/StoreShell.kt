@@ -670,16 +670,17 @@ fun SilexStoreShell(
                 }
             }
             // Overlay rather than a navigation destination: keep scroll, form and search state alive.
-            if (queueOpen && isWide) {
+            if (queueOpen) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { queueOpen = false })
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = queueOpen,
                 modifier = Modifier.align(Alignment.CenterEnd),
-                enter = StoreMotion.Transitions.drawerPanelEnter(reducedMotion),
-                exit = StoreMotion.Transitions.drawerPanelExit(reducedMotion),
+                enter = StoreMotion.Transitions.drawerPanelEnter(reducedMotion, fromEnd = true),
+                exit = StoreMotion.Transitions.drawerPanelExit(reducedMotion, fromEnd = true),
             ) {
-                Row(Modifier.width(panelWidth).fillMaxHeight().background(colors.canvas)) {
+                Row(Modifier.width(panelWidth).fillMaxHeight().background(colors.canvas)
+                    .clickable(enabled = false, interactionSource = null, indication = null) {}) {
                     if (isWide) VerticalDivider(thickness = 0.75.dp, color = colors.divider)
                     QueuePanel(transactions, daemon, mediaLoader, onDismiss = { queueOpen = false })
                 }

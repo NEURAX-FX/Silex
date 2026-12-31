@@ -30,13 +30,15 @@ core.sx_create.restype = ptr
 core.sx_revision.restype = ct.c_uint64
 core.sx_execute.argtypes = [ptr, ct.c_uint64]
 plugin = ptr()
-rows, logs, ranges, downloads = [], [], [], []
+rows, logs, ranges, downloads, changes = [], [], [], [], []
 interrupt = False
 resume_prefix = 8192
 
 @ct.CFUNCTYPE(None, ptr, ct.POINTER(Event))
 def receive(_, arg):
     e = arg.contents
+    if e.kind == 1:
+        changes.append((e.name, e.after))
     if e.kind == 2:
         rows.append((e.name, e.after, e.flags))
     if e.kind == 3 and e.stage == 4:
@@ -148,7 +150,9 @@ with tempfile.TemporaryDirectory() as tmp:
     print('Local import, desktop sanitization, embedded zsync, history, retention and removal passed')
     ranges.clear()
     downloads.clear()
+    changes.clear()
     change(1,url+'/1.AppImage',options={**opt,'sha256':hashlib.sha256(one.read_bytes()).hexdigest()})
+    assert changes == [(b'demo', b'')], changes
     size = one.stat().st_size
     assert downloads[-1] == (b'demo',size,size) and all(name==b'demo' and total==size for name,_,total in downloads),downloads
     assert [pos for _,pos,_ in downloads] == sorted(pos for _,pos,_ in downloads)

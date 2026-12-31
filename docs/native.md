@@ -23,7 +23,7 @@ RPM cleanup and recommended-package settings apply to the current DNF goal only.
 
 `native/core/core.zig` validates plugins, copies requests, brokers questions and tracks the cancellation window. Each backend group resolves as a unit. Preview retains a sorted multiset of fingerprints of material changes, not a live daemon goal. Execution re-resolves, compares row identities including versions, origin, sizes, reasons and backend data, and executes that fresh goal only on agreement. Changes to a queue or a stale revision prevent execution. A changed plan returns to review. Successful groups leave the queue; failure or cancellation stops later groups. This is not distributed atomic commit. A refresh generation invalidates displayed package status after execution.
 
-DNF5 uses `org.rpm.dnf.v0` on the system bus. One session holds all requested RPM actions for one goal. The daemon handles dependency resolution, downloads, verification, Polkit and RPM execution. Its key-import question must be answered explicitly. Download cancellation is not offered during an RPM commit. Installed-only queries disable loading available repositories. Replacement removals are separate rows. Version locking, history/undo/redo, offline operations and reason changes require future negotiated extensions, not simulated frontend actions.
+DNF5 uses `org.rpm.dnf.v0` on the system bus. One session holds all requested RPM actions for one goal. The daemon handles dependency resolution, downloads, verification, Polkit and RPM execution. Its key-import question must be answered explicitly. Download cancellation is not offered during an RPM commit. Installed-only queries disable loading available repositories. Replacement removals are separate rows. Version locking, history/undo/redo and offline operations require future negotiated extensions.
 
 ## Writing a plugin
 
@@ -55,6 +55,8 @@ Type 1 ISO 9660 and Type 2 SquashFS AppImages are inspected without executing th
 ```
 
 Omit `source` for repository selection. `tag` defaults to `latest`. `update` overrides embedded update information; `sha256` pins the current download, not all future upgrades. `retain` counts old versions (0–32). Store records under `$XDG_DATA_HOME/silex/appimages`, images under `directory/<id>` (default `$XDG_DATA_HOME/silex/images/<id>`), menu entries under `$XDG_DATA_HOME/applications`. The default XDG data home is `~/.local/share`.
+
+The queue shows one progress bar per image, including the resumed prefix and reused blocks. It reports installation only after the whole AppImage group has been published. For direct downloads without a declared version the preview omits the internal content identifier.
 
 Validated transfers use up to four ranges from 256 KiB, direct positional writes, a contiguous resumable prefix keyed to the plan, and full-file fallback if ranges are ignored. The zsync rolling checksum locates blocks even when offsets shift. After strong block comparison, up to 128 disjoint gaps are fetched before falling back to a complete response. The whole file is streamed through SHA-256 and, for zsync, checked against the manifest SHA-1. Without a validator or checksum, download a single complete response; an unchanged URL alone cannot establish freshness. Keep a checksum or a versioned release source for reliable updates.
 

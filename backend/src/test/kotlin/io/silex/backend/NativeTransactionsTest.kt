@@ -104,6 +104,16 @@ class NativeTransactionsTest {
         assertFailsWith<IllegalStateException> { listOf(a, conflict).withProviders() }
     }
 
+    @Test fun `editing a source replaces the old identity without submitting both`() = scenario {
+        val initial = TransactionRequest("mock", Action.INSTALL, "broken")
+        put(initial)
+        assertEquals(Stage.FAILED, state.first { !it.busy }.stage)
+        replace(initial, initial.copy(name = "demo"))
+        val resolved = review().single()
+        assertEquals(listOf("demo", "libdemo"), resolved.changes.map { it.name })
+        assertEquals("demo", state.value.requests.single().name)
+    }
+
     @Test fun `modified backend plan needs new approval`() = scenario {
         put(TransactionRequest("mock", Action.INSTALL, "stale"))
         val original = review()

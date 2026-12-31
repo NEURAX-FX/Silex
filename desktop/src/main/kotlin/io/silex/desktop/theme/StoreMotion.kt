@@ -175,16 +175,16 @@ object StoreMotion {
             fadeOut(animationSpec = Spec.floatExit)
         }
 
-        fun drawerPanelEnter(reduced: Boolean = false): EnterTransition = if (reduced) {
+        fun drawerPanelEnter(reduced: Boolean = false, fromEnd: Boolean = false): EnterTransition = if (reduced) {
             EnterTransition.None
         } else {
-            slideInHorizontally(animationSpec = Spec.drawerOffsetEnter) { -it }
+            slideInHorizontally(animationSpec = Spec.drawerOffsetEnter) { if (fromEnd) it else -it }
         }
 
-        fun drawerPanelExit(reduced: Boolean = false): ExitTransition = if (reduced) {
+        fun drawerPanelExit(reduced: Boolean = false, fromEnd: Boolean = false): ExitTransition = if (reduced) {
             ExitTransition.None
         } else {
-            slideOutHorizontally(animationSpec = Spec.drawerOffsetExit) { -it }
+            slideOutHorizontally(animationSpec = Spec.drawerOffsetExit) { if (fromEnd) it else -it }
         }
 
         /** Detail page scroll-sticky compact header bar. */

@@ -32,7 +32,8 @@ private fun Reason.label() = when (this) {
 @Composable
 internal fun ChangeLine(change: Change) {
     val version = listOf(change.before, change.after).filter(String::isNotBlank).joinToString(" → ")
-    val details = listOf(change.reason.label(), version, change.source,
+    val source = if (change.source == "@System") "已安装" else change.source
+    val details = listOf(change.reason.label(), version, source,
         change.download?.takeIf { it > 0 }?.let { "下载 ${bytes(it)}" }.orEmpty(),
         change.disk?.takeIf { it != 0L }?.let { (if (it < 0) "释放 " else "占用 ") + bytes(it) }.orEmpty())
     TaskRow("${change.action.label()}  ${change.name}", details.filter(String::isNotBlank).joinToString(" · "))
@@ -187,7 +188,8 @@ internal fun PackageControls(tx: Transactions, state: QueueState, request: Trans
             }
         }
     }
-    for (change in related) key(change) { PackageChange(tx, state, change) }
+    val ordered = remember(related, request.name) { related.sortedBy { it.name != request.name } }
+    for (change in ordered) key(change) { PackageChange(tx, state, change) }
     if (plan == null) return
     Disclosure("依赖关系") {
         if (removing) Lookup(tx, Query.REQUIRED_BY, request.name, state.generation) { consumers ->

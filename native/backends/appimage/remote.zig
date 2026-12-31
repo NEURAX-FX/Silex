@@ -26,6 +26,7 @@ pub const Remote = struct {
     url: Z,
     version: String = "",
     validator: String = "",
+    generated_version: bool = false,
     length: i64 = -1,
     sha1: String = "",
     manifest: String = "",
@@ -193,6 +194,7 @@ pub fn resolve(a: Alloc, source: String, options: Options, keep: bool) !Remote {
     if (r.version.len == 0) {
         const key = if (r.sha256.len != 0) r.sha256 else if (r.sha1.len != 0) r.sha1 else if (r.validator.len != 0) r.validator else r.url;
         r.version = (try io.hex(a, key))[0..12];
+        r.generated_version = true;
     }
     return r;
 }

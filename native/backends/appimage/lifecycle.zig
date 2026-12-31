@@ -155,6 +155,7 @@ pub const Plan = struct {
         const versions: []const Version = if (old) |s| s.versions else &.{};
         var source = w.str(&req.source);
         var version = w.str(&req.version);
+        var generated_version = false;
         var input: Input = undefined;
         var download: i64 = 0;
         var disk: i64 = 0;
@@ -181,6 +182,7 @@ pub const Plan = struct {
                 const meta = try image.extract(a, path, null);
                 const file = try io.digest(a, path, null, "");
                 if (opt.sha256.len != 0 and !std.ascii.eqlIgnoreCase(opt.sha256, file.sha)) return error.Checksum;
+                generated_version = version.len == 0 and meta.version.len == 0;
                 if (version.len == 0) version = if (meta.version.len > 0) meta.version else file.sha[0..12];
                 key = file.sha;
                 disk = @intCast(file.bytes);
@@ -188,6 +190,7 @@ pub const Plan = struct {
             } else {
                 const r = try net.resolve(a, source, opt, execute and old != null);
                 key = try io.fmt(a, "{s}\x00{s}\x00{s}\x00{s}\x00{d}", .{ r.url, r.validator, r.sha1, r.sha256, r.length });
+                generated_version = version.len == 0 and r.generated_version;
                 if (version.len == 0) version = r.version;
                 download = if (r.length < 0) c.SX_SIZE_UNKNOWN else r.length;
                 disk = download;
@@ -207,7 +210,8 @@ pub const Plan = struct {
             var e = w.Event{ .kind = c.SX_CHANGE, .action = action, .download = download, .disk = disk };
             try w.put(&e.name, id);
             try w.put(&e.before, if (old != null) versions[0].version else "");
-            try w.put(&e.after, version);
+            // The generated identity is still fingerprinted, but is not a release version.
+            if (!generated_version) try w.put(&e.after, version);
             try w.put(&e.source, if (source.len > 0) source else opt.github);
             try w.put(&e.digest, identity);
             try w.put(&e.message, identity);

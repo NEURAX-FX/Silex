@@ -206,7 +206,7 @@ private fun Field(state: TextFieldState, label: String, modifier: Modifier = Mod
 internal fun ImportForm(tx: Transactions, onQueue: () -> Unit, existing: TransactionRequest? = null) {
     val queue by tx.state.collectAsState()
     val settings = remember(existing) { Json.parseToJsonElement(existing?.options?.ifBlank { "{}" } ?: "{}").jsonObject }
-    val name = rememberTextFieldState(existing?.name.orEmpty())
+    val name = rememberTextFieldState(existing?.takeUnless { it.automaticId }?.name.orEmpty())
     val source = rememberTextFieldState(existing?.source.orEmpty())
     val version = rememberTextFieldState(existing?.version.orEmpty())
     val fields = remember { linkedMapOf("directory" to "安装目录（绝对路径）", "update" to "更新地址或 zsync|地址",
@@ -219,18 +219,18 @@ internal fun ImportForm(tx: Transactions, onQueue: () -> Unit, existing: Transac
     val reduced = LocalReducedMotion.current
     val form = if (existing == null) Modifier.widthIn(max = StoreTokens.Layout.detailMaxWidth).fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
     val filename = source.text.toString().trim().substringBefore('?').substringAfterLast('/').removeSuffix(".AppImage")
-    val suggestedId = filename.replace(Regex("[^A-Za-z0-9_.+-]"), "-").trim('.')
+    val suggestedId = remember(filename) { filename.replace(Regex("[^A-Za-z0-9_.+-]"), "-").trim('.') }
     val id = name.text.toString().trim().ifBlank { suggestedId }
-    val queued = existing == null && queue.requests.any { it.backend == "appimage" && it.name == id }
+    val duplicate = queue.requests.any { it.backend == "appimage" && it.name == id && it != existing }
+    val queued = existing == null && duplicate
     Column(form,
         verticalArrangement = Arrangement.spacedBy(Space.md)) {
         SectionHeader(if (existing == null) "添加 AppImage" else "修改安装选项")
         Field(source, "本地文件绝对路径或 HTTPS 地址")
-        if (existing == null && id.isNotEmpty()) DetailLine("应用标识：$id")
         SectionHeader("安装与更新选项", if (advanced) "收起" else "展开", { advanced = !advanced })
         AnimatedVisibility(advanced, enter = StoreMotion.Transitions.disclosureEnter(reduced), exit = StoreMotion.Transitions.disclosureExit(reduced)) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
-                if (existing == null) Field(name, "应用标识（默认使用文件名）")
+                Field(name, "应用标识（默认使用文件名）")
                 Field(version, "版本（可选）")
                 FilterOptionChip("添加到应用菜单", desktop, { desktop = !desktop })
                 fields.forEach { (key, title) -> Field(values.getValue(key), title) }
@@ -246,6 +246,7 @@ internal fun ImportForm(tx: Transactions, onQueue: () -> Unit, existing: Transac
             val path = source.text.toString().trim()
             val options = values.mapValues { it.value.text.toString().trim() }.filterValues { it.isNotEmpty() }
             error = when {
+                duplicate -> "该应用已在队列中，请使用不同的应用标识。"
                 !id.matches(Regex("[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,127}")) -> "请在安装与更新选项中填写应用标识，可包含英文字母、数字、点、加号和横线。"
                 path.isEmpty() && "github" !in options -> "请输入文件路径、下载地址或 GitHub 仓库。"
                 "retain" in options && options["retain"]?.toIntOrNull() !in 0..32 -> "保留数量须为 0 到 32 的整数。"
@@ -257,9 +258,12 @@ internal fun ImportForm(tx: Transactions, onQueue: () -> Unit, existing: Transac
                     put("desktop", desktop)
                     options.forEach { (key, value) -> if (key == "retain") put(key, value.toInt()) else put(key, value) }
                 }
-                tx.put(TransactionRequest("appimage", Action.INSTALL, id, version.text.toString().trim(), path, json.toString(),
-                    title = filename.ifBlank { id }))
-                if (existing != null) onQueue()
+                val request = TransactionRequest("appimage", Action.INSTALL, id, version.text.toString().trim(), path, json.toString(),
+                    title = filename.ifBlank { id }, automaticId = name.text.isBlank())
+                if (existing == null) tx.put(request) else {
+                    tx.replace(existing, request)
+                    onQueue()
+                }
             }
         }, primary = true, enabled = queue.editable)
     }

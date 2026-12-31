@@ -13,8 +13,15 @@ if [[ ${1-} != --inside ]]; then
     secret=$(/usr/bin/openssl rand -hex 24)
     hash=$(/usr/bin/openssl passwd -6 -stdin <<<"$secret")
     exec 8<<<"$secret" 9<<<"root:$hash:19000:0:99999:7:::"
+    # The host pseudoterminal is not mounted in the private /dev.
+    exec </dev/null
+    # DNF5 mark checks the /usr mount even when only changing the installation reason.
+    # Give it a private tmpfs root, never a writable bind of the host /usr.
     exec bwrap --unshare-pid --unshare-net --unshare-ipc --unshare-uts --die-with-parent \
-        --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind "$PWD/zig-out" /silex \
+        --tmpfs /usr --ro-bind /usr/bin /usr/bin --symlink bin /usr/sbin \
+        --ro-bind /usr/lib /usr/lib --ro-bind /usr/lib64 /usr/lib64 \
+        --ro-bind /usr/libexec /usr/libexec --ro-bind /usr/share /usr/share \
+        --ro-bind /etc /etc --ro-bind "$PWD/zig-out" /silex \
         --ro-bind "$PWD/tests" /tests --symlink usr/bin /bin --symlink usr/sbin /sbin \
         --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev \
         --tmpfs /tmp --tmpfs /run --tmpfs /var --tmpfs /root --tmpfs /opt \
@@ -26,7 +33,7 @@ if [[ ${1-} != --inside ]]; then
 fi
 # Even an accidental direct --inside invocation must fail closed.
 [[ $0 == /tests/isolated-rpm.sh && -x /silex/bin/transaction-test && ! -e /run/dbus/system_bus_socket ]]
-for tree in /run /var /opt /usr/lib/sysimage/rpm /usr/lib/sysimage/libdnf5 /etc/yum.repos.d; do
+for tree in /run /var /opt /usr /usr/lib/sysimage/rpm /usr/lib/sysimage/libdnf5 /etc/yum.repos.d; do
     [[ $(findmnt -n -o FSTYPE -M "$tree") == tmpfs ]]
 done
 mkdir -p /run/dbus /var/{lib,log,cache,tmp} /tmp/repo

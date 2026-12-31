@@ -183,8 +183,18 @@ private fun ApplicationRow(
         plan?.changes.orEmpty().filter { only || it.name in names || it.name == request.name }
     }
     val direct = related.firstOrNull { it.name == request.name && it.reason != Reason.REPLACEMENT }
-    val event = state.progress.firstOrNull { p -> p.backend == request.backend && (p.name == request.name ||
-        (request.backend == "dnf5" && related.any { c -> p.name == "${c.name}-${c.after.ifBlank { c.before }}" })) }
+    val progressNames = remember(related, request) {
+        buildSet {
+            add(request.name)
+            if (request.backend == "dnf5") for (change in related) {
+                val version = change.after.ifBlank { change.before }
+                add("${change.name}-$version")
+                if (':' !in version) add("${change.name}-0:$version")
+            }
+        }
+    }
+    val event = state.progress.firstOrNull { it.backend == request.backend && it.name in progressNames && it.current < it.total }
+        ?: state.progress.lastOrNull { it.backend == request.backend && it.name in progressNames }
     val status = state.statusFor(request, event)
     val subtitle = status.ifBlank {
         listOf(direct?.after?.ifBlank { direct.before } ?: request.version, sourceName(request.backend),
@@ -222,8 +232,11 @@ private fun ApplicationRow(
                         if (editing) ImportForm(tx, { editing = false }, request)
                         else DesktopActionButton("修改安装选项", { editing = true })
                     }
-                    for (change in related) ChangeLine(change)
-                    if (related.isEmpty()) DetailLine(request.source.ifBlank { request.name })
+                    val source = direct?.source?.ifBlank { request.source } ?: request.source
+                    if (!editing) {
+                        if (request.name != title) DetailLine("应用标识：${request.name}")
+                        if (source.isNotBlank()) SelectionContainer { DetailLine(source) }
+                    }
                 }
             }
         }
@@ -246,6 +259,10 @@ internal fun QueuePanel(tx: Transactions, daemon: SilexCatalogDaemon, media: Sto
     } }
     val ready = state.stage == Stage.PREPARED && !state.busy
     val completed = !state.busy && state.stage == Stage.COMPLETED
+    val totals = remember(changes) {
+        sizes(if (changes.any { it.download == null }) null else changes.sumOf { it.download!! },
+            if (changes.any { it.disk == null }) null else changes.sumOf { it.disk!! })
+    }
     val title = when {
         state.busy -> state.stage.label()
         state.results.any { it.stage == Stage.COMPLETED } && state.requests.isNotEmpty() -> "部分操作已完成"
@@ -300,10 +317,8 @@ internal fun QueuePanel(tx: Transactions, daemon: SilexCatalogDaemon, media: Sto
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
             Box(Modifier.weight(1f)) {
-                if (ready) DetailLine(sizes(
-                    if (changes.any { it.download == null }) null else changes.sumOf { it.download!! },
-                    if (changes.any { it.disk == null }) null else changes.sumOf { it.disk!! },
-                )) else if (state.busy && state.activeItem != null && state.activeBackend == "dnf5") {
+                if (ready) DetailLine(totals)
+                else if (state.busy && state.activeBackend == "dnf5" && !state.activeItem.isNullOrBlank()) {
                     DetailLine(state.activeItem.orEmpty())
                 }
             }

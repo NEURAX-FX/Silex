@@ -186,6 +186,11 @@ const Session = struct {
             const sig = c.sd_bus_message_get_signature(m, 1);
             if (eq(sig, "ostt")) {
                 _ = c.sd_bus_message_read(m, "stt", &id, &current, &total);
+                // This is the overall element index, not the individual package's bytes.
+                if (std.mem.eql(u8, member, "transaction_elem_progress")) id = "";
+            } else if (std.mem.eql(u8, member, "transaction_action_stop") and eq(sig, "ost")) {
+                if (c.sd_bus_message_read(m, "st", &id, &total) <= 0) return 0;
+                current = total;
             } else if (eq(sig, "ott")) {
                 _ = c.sd_bus_message_read(m, "tt", &current, &total);
             } else {

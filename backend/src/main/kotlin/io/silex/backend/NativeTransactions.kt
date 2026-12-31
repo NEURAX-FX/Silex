@@ -93,6 +93,7 @@ class NativeTransactions : Transactions {
 
     private inner class Session(val id: String, val serial: Long) : AutoCloseable {
         var cleanupBase: List<Change>? = null
+        private val downloadNames = mutableMapOf<String, String>()
         val rows = mutableListOf<Change>()
         val calls = NativeCalls(::onEvent)
         var handle = 0L
@@ -144,7 +145,14 @@ class NativeTransactions : Transactions {
                 return
             }
             if (e.kind == NativeCalls.STAGE && e.stage == Stage.QUEUED) return
-            val event = TransactionEvent(id, e.stage, e.name.bounded(), e.message.bounded(), e.current, e.total, e.code)
+            if (e.kind == NativeCalls.STAGE && e.stage != Stage.DOWNLOADING) downloadNames.clear()
+            val item = if (id == "dnf5" && e.kind == NativeCalls.PROGRESS && e.name.startsWith("package:")) {
+                if (e.current == 0L && e.message.isNotBlank()) downloadNames[e.name] = e.message.bounded()
+                val name = downloadNames[e.name].orEmpty()
+                if (e.total > 0 && e.current == e.total) downloadNames.remove(e.name)
+                name
+            } else e.name.bounded()
+            val event = TransactionEvent(id, e.stage, item, e.message.bounded(), e.current, e.total, e.code)
             stream.tryEmit(event)
             when (e.kind) {
                 NativeCalls.STAGE, NativeCalls.QUESTION -> {
@@ -183,6 +191,13 @@ class NativeTransactions : Transactions {
         val index = indexOfFirst { it.backend == request.backend && it.name == request.name }
         if (index < 0) add(frozen) else this[index] = frozen
     }
+    override fun replace(previous: TransactionRequest, request: TransactionRequest) = edit {
+        require(previous.backend == request.backend && request.action != Action.MARK_USER)
+        val index = indexOf(previous)
+        if (index >= 0 && none { it != previous && it.backend == request.backend && it.name == request.name }) {
+            this[index] = request.copy(providers = Collections.unmodifiableMap(request.providers.toMap()))
+        }
+    }
     override fun remove(backend: String, name: String) = edit { removeAll { it.backend == backend && it.name == name } }
     override fun clear() = edit { this.clear() }
     override fun retry() = edit { }
@@ -211,8 +226,7 @@ class NativeTransactions : Transactions {
                 if (requests.isNotEmpty()) delay(150)
                 owner.withLock {
                     if (serial != ticket) return@withLock
-                    discard()
-                    if (requests.isNotEmpty()) prepare(requests, effective, serial)
+                    if (requests.isEmpty()) discard() else prepare(requests, effective, serial)
                 }
             }
         }

@@ -34,6 +34,7 @@ data class TransactionRequest(
     val source: String = "", val options: String = "",
     val title: String = "", val componentId: String = "",
     val providers: Map<String, PackageVersion> = emptyMap(),
+    val automaticId: Boolean = false,
 )
 
 data class Change(
@@ -78,6 +79,7 @@ interface Transactions : AutoCloseable {
     val events: SharedFlow<TransactionEvent>
     suspend fun query(backend: String, kind: Query, name: String = ""): List<PackageVersion>
     fun put(request: TransactionRequest)
+    fun replace(previous: TransactionRequest, request: TransactionRequest)
     fun remove(backend: String, name: String)
     fun clear()
     fun setPolicy(policy: TransactionPolicy)

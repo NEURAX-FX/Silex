@@ -70,9 +70,10 @@ try:
     assert plan(1, exclude=weak.decode()) == {app: 0, lib: 1}
     assert plan(1, execute=True, weak=True) == {app: 0, lib: 1, weak: 4}
     assert app in {row[0] for row in query(7, lib)}
-    assert plan(2, clean=False) == {app: 0}
     clean = plan(2, clean=True)
     assert clean == {app: 0, lib: 5, weak: 5}, clean
+    # A fresh goal without automatic cleanup must protect the remaining packages.
+    assert plan(2, clean=False) == {app: 0}
     assert plan(7, lib, b'1.0-1.noarch', execute=True) == {lib: 0}
     assert plan(2, execute=True, clean=True) == {app: 0, weak: 5}
     assert Path('/opt/silex-fixture-shared').is_file()
