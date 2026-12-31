@@ -30,6 +30,7 @@ import io.silex.desktop.ui.SilexTheme
 import io.silex.desktop.ui.resolveDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Graphics
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.concurrent.CountDownLatch
@@ -56,7 +57,13 @@ private fun runDesktopUi(args: Array<String>) = nucleusApplication(args = args) 
     val prefsStore = remember { DesktopPreferencesStore() }
     var preferences by remember { mutableStateOf(prefsStore.load()) }
     val daemon = remember { SilexCatalogDaemon() }
-    val mediaLoader = remember { StoreMediaLoader() }
+    val mediaLoader = remember {
+        // These Skia CPU caches are separate from the Compose bitmap LRUs.
+        Graphics.fontCacheLimit = 2 * 1024 * 1024
+        Graphics.resourceCacheTotalLimit = 4 * 1024 * 1024
+        Graphics.resourceCacheSingleAllocationByteLimit = 1024 * 1024
+        StoreMediaLoader()
+    }
     val transactions = remember { NativeTransactions() }
     var closeBlocked by remember { mutableStateOf(false) }
 

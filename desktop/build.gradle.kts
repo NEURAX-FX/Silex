@@ -81,9 +81,9 @@ nucleus.application {
             "-J-Xmx${imageBuilderHeap.get()}",
             "-J-XX:ActiveProcessorCount=${imageBuilderThreads.get()}",
             "--parallelism=${imageBuilderThreads.get()}",
-            "-R:MaxHeapSize=64m",
-            "-R:MaxNewSize=8m",
-            "-R:MaxHeapFree=4m",
+            "-R:MaxHeapSize=48m",
+            "-R:MaxNewSize=4m",
+            "-R:MaxHeapFree=2m",
         )
     }
 }

@@ -388,12 +388,7 @@ private fun FeaturedVisualBannerCard(
             return@LaunchedEffect
         }
         val detail = daemon.loadComponentDetail(app.id)
-        val shotUrl = detail?.defaultScreenshot()?.preferredSourceImage()?.url
-        screenshotBitmap = if (!shotUrl.isNullOrBlank()) {
-            mediaLoader.loadScreenshot(shotUrl)
-        } else {
-            null
-        }
+        screenshotBitmap = detail?.defaultScreenshot()?.let { mediaLoader.loadBanner(it) }
     }
 
     val title = app.localizedName(locale)

@@ -1,8 +1,12 @@
 package io.silex.desktop.daemon
 
+import com.sun.net.httpserver.HttpServer
 import dev.nucleusframework.fswatcher.FsWatchBackendStrategy
 import io.silex.appstream.discovery.DiscoveryOptions
 import io.silex.appstream.locale.LocalePreference
+import io.silex.appstream.model.ImageType
+import io.silex.appstream.model.Screenshot
+import io.silex.appstream.model.ScreenshotImage
 import io.silex.desktop.media.StoreMediaLoader
 import io.silex.desktop.state.CatalogViewMode
 import io.silex.desktop.state.DesktopPreferences
@@ -14,9 +18,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -155,6 +163,41 @@ class SilexCatalogDaemonTest {
         assertEquals(listOf(StoreRoute.Settings, StoreRoute.Diagnostics), nav.breadcrumbs)
         nav.navigateToBreadcrumb(0)
         assertEquals(StoreRoute.Settings, nav.currentRoute)
+    }
+
+    @Test
+    fun `missing thumbnail falls back to bounded banner without shrinking gallery images`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val png = ByteArrayOutputStream().apply {
+            ImageIO.write(BufferedImage(1600, 900, BufferedImage.TYPE_INT_RGB), "png", this)
+        }.toByteArray()
+        val paths = mutableListOf<String>()
+        server.createContext("/") { exchange ->
+            paths += exchange.requestURI.path
+            if (exchange.requestURI.path == "/thumb") {
+                exchange.sendResponseHeaders(404, -1)
+            } else {
+                exchange.sendResponseHeaders(200, png.size.toLong())
+                exchange.responseBody.use { it.write(png) }
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val root = "http://127.0.0.1:${server.address.port}"
+            val loader = StoreMediaLoader()
+            val shot = Screenshot(images = listOf(
+                ScreenshotImage(ImageType.SOURCE, "$root/full", 1600, 900),
+                ScreenshotImage(ImageType.THUMBNAIL, "$root/thumb", 624, 351),
+            ))
+            val preview = assertNotNull(loader.loadBanner(shot))
+            assertEquals(640, preview.width)
+            assertEquals(360, preview.height)
+            assertEquals(1600, assertNotNull(loader.loadScreenshot("$root/full")).width)
+            assertEquals(listOf("/thumb", "/full", "/full"), paths)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

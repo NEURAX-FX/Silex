@@ -8,10 +8,14 @@ import io.silex.appstream.media.IconResolver
 import io.silex.appstream.media.ResolvedIcon
 import io.silex.appstream.model.Component
 import io.silex.appstream.model.ComponentSummary
+import io.silex.appstream.model.ImageType
+import io.silex.appstream.model.Screenshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Surface
 import org.jetbrains.skia.svg.SVGDOM
 import org.jetbrains.skiko.Library
@@ -48,11 +52,12 @@ class StoreMediaLoader(
         CacheEntry.Missing -> 0L
     }
 
-    private val iconCache = LruCache<String, CacheEntry>(iconCacheCapacity, 6L * 1024 * 1024, ::decodedBytes)
-    private val screenshotCache = LruCache<String, CacheEntry>(screenshotCacheCapacity, 16L * 1024 * 1024, ::decodedBytes)
+    private val iconCache = LruCache<String, CacheEntry>(iconCacheCapacity, 3L * 1024 * 1024, ::decodedBytes)
+    private val screenshotCache = LruCache<String, CacheEntry>(screenshotCacheCapacity, 8L * 1024 * 1024, ::decodedBytes)
     private val stockPathCache = LruCache<String, Path>(512)
     private val stockMissCache = LruCache<String, Boolean>(512)
     private val mediaIO = Dispatchers.IO.limitedParallelism(2)
+    private val screenshotIO = mediaIO.limitedParallelism(1)
 
     private val httpClient: HttpClient by lazy {
         HttpClient.newBuilder()
@@ -101,13 +106,25 @@ class StoreMediaLoader(
         }
     }
 
-    suspend fun loadScreenshot(url: String): ImageBitmap? {
+    suspend fun loadScreenshot(url: String): ImageBitmap? = screenshot(url, preview = false)
+
+    internal suspend fun loadBanner(shot: Screenshot): ImageBitmap? {
+        val source = shot.preferredSourceImage()?.url ?: return null
+        val thumbnail = shot.images.asSequence()
+            .filter { it.type == ImageType.THUMBNAIL && (it.width ?: 0) >= 400 }
+            .minByOrNull { it.width ?: Int.MAX_VALUE }?.url
+        if (thumbnail != null && thumbnail != source) screenshot(thumbnail, preview = true)?.let { return it }
+        return screenshot(source, preview = true)
+    }
+
+    private suspend fun screenshot(url: String, preview: Boolean): ImageBitmap? {
         if (!enableRemoteImages || url.isBlank()) return null
-        screenshotCache[url]?.let { return (it as? CacheEntry.Loaded)?.bitmap }
-        return withContext(mediaIO) {
-            screenshotCache[url]?.let { return@withContext (it as? CacheEntry.Loaded)?.bitmap }
-            val bitmap = fetchRemoteBitmap(url, maxBytes = MAX_SCREENSHOT_BYTES, svgSizePx = 640)
-            screenshotCache.put(url, if (bitmap != null) CacheEntry.Loaded(bitmap) else CacheEntry.Missing)
+        val key = if (preview) "preview:$url" else url
+        screenshotCache[key]?.let { return (it as? CacheEntry.Loaded)?.bitmap }
+        return withContext(screenshotIO) {
+            screenshotCache[key]?.let { return@withContext (it as? CacheEntry.Loaded)?.bitmap }
+            val bitmap = fetchRemoteBitmap(url, maxBytes = MAX_SCREENSHOT_BYTES, svgSizePx = 640, preview = preview)
+            screenshotCache.put(key, if (bitmap != null) CacheEntry.Loaded(bitmap) else CacheEntry.Missing)
             bitmap
         }
     }
@@ -162,7 +179,7 @@ class StoreMediaLoader(
         decodeBytes(bytes, isSvgHint = path.fileName.toString().endsWith(".svg", ignoreCase = true), svgTargetSizePx)
     }.getOrNull()
 
-    private fun fetchRemoteBitmap(url: String, maxBytes: Long, svgSizePx: Int): ImageBitmap? = runCatching {
+    private fun fetchRemoteBitmap(url: String, maxBytes: Long, svgSizePx: Int, preview: Boolean = false): ImageBitmap? = runCatching {
         val uri = URI.create(url)
         if (uri.scheme != "https" && uri.scheme != "http") return null
         val request = HttpRequest.newBuilder(uri)
@@ -176,14 +193,22 @@ class StoreMediaLoader(
             return null
         }
         val bytes = response.body().use { input ->
-            readBounded(input, maxBytes)
+            val length = response.headers().firstValueAsLong("content-length").orElse(-1)
+            when {
+                length > maxBytes -> null
+                length >= 0 -> ByteArray(length.toInt()).takeIf { input.readNBytes(it, 0, it.size) == it.size }
+                else -> readBounded(input, maxBytes)
+            }
         } ?: return null
         val isSvg = url.endsWith(".svg", ignoreCase = true) ||
             response.headers().firstValue("content-type").orElse("").contains("svg", ignoreCase = true)
-        decodeBytes(bytes, isSvgHint = isSvg, svgTargetSizePx = svgSizePx)
+        decode(bytes, isSvg, svgSizePx, preview)
     }.getOrNull()
 
-    internal fun decodeBytes(bytes: ByteArray, isSvgHint: Boolean, svgTargetSizePx: Int): ImageBitmap? {
+    internal fun decodeBytes(bytes: ByteArray, isSvgHint: Boolean, svgTargetSizePx: Int): ImageBitmap? =
+        decode(bytes, isSvgHint, svgTargetSizePx, preview = false)
+
+    private fun decode(bytes: ByteArray, isSvgHint: Boolean, svgTargetSizePx: Int, preview: Boolean): ImageBitmap? {
         if (bytes.isEmpty()) return null
         if (isSvgHint || looksLikeSvg(bytes)) {
             return renderSvgToImageBitmap(bytes, svgTargetSizePx.coerceIn(32, 512))
@@ -193,7 +218,16 @@ class StoreMediaLoader(
             val skiaImage = Image.makeFromEncoded(bytes)
             try {
                 if (skiaImage.width.toLong() * skiaImage.height > 8_388_608L) return null
-                skiaImage.toComposeImageBitmap()
+                val longEdge = maxOf(skiaImage.width, skiaImage.height)
+                if (!preview || longEdge <= 640) return skiaImage.toComposeImageBitmap()
+                val width = (skiaImage.width * 640L / longEdge).toInt().coerceAtLeast(1)
+                val height = (skiaImage.height * 640L / longEdge).toInt().coerceAtLeast(1)
+                Surface.makeRasterN32Premul(width, height).use { surface ->
+                    surface.canvas.drawImageRect(skiaImage,
+                        Rect.makeWH(skiaImage.width.toFloat(), skiaImage.height.toFloat()),
+                        Rect.makeWH(width.toFloat(), height.toFloat()), SamplingMode.LINEAR, null, false)
+                    surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+                }
             } finally {
                 skiaImage.close()
             }
