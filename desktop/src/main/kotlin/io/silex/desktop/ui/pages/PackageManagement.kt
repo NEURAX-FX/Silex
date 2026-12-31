@@ -55,7 +55,7 @@ private fun listing(tx: Transactions, backend: String, kind: Query, name: String
 internal data class PackageAction(val label: String, val status: String, val enabled: Boolean, val click: () -> Unit)
 
 @Composable
-internal fun rememberPackageAction(tx: Transactions, name: String, navigate: Navigate): PackageAction {
+internal fun rememberPackageAction(tx: Transactions, name: String, title: String, componentId: String, onQueue: () -> Unit): PackageAction {
     val queue by tx.state.collectAsState()
     val versions = listing(tx, "dnf5", Query.VERSIONS, name)
     val installed = versions.rows.firstOrNull { it.installed }
@@ -80,9 +80,8 @@ internal fun rememberPackageAction(tx: Transactions, name: String, navigate: Nav
         versions.rows.isEmpty() -> "不可用"
         else -> action.label()
     }
-    return PackageAction(label, status, pending != null || (!queue.busy && versions.rows.isNotEmpty() && updates?.loading != true)) {
-        if (pending == null) tx.put(TransactionRequest("dnf5", action, name))
-        navigate(Manage.Queue)
+    return PackageAction(label, status, pending != null || (queue.editable && versions.rows.isNotEmpty() && updates?.loading != true)) {
+        if (pending != null) onQueue() else tx.put(TransactionRequest("dnf5", action, name, title = title, componentId = componentId))
     }
 }
 
@@ -101,21 +100,17 @@ internal fun PackageSources(transactions: Transactions) {
 }
 
 @Composable
-internal fun ManagementPage(route: Manage, tx: Transactions, navigate: Navigate) {
-    if (route == Manage.Queue) {
-        QueuePage(tx, navigate)
-        return
-    }
+internal fun ManagementPage(route: Manage, tx: Transactions, navigate: Navigate, onQueue: () -> Unit) {
     val pages = listOf(Manage.Installed, Manage.Updates, Manage.Import)
     Column(Modifier.fillMaxSize().padding(horizontal = Space.xl, vertical = Space.md),
         verticalArrangement = Arrangement.spacedBy(Space.lg)) {
         SileoUnderlineTabBar(pages.map { it.label }, pages.indexOf(route), { navigate(pages[it]) })
-        if (route == Manage.Import) ImportForm(tx, navigate) else InstalledList(route, tx, navigate)
+        if (route == Manage.Import) ImportForm(tx, onQueue) else InstalledList(route, tx, navigate, onQueue)
     }
 }
 
 @Composable
-private fun InstalledList(route: Manage, tx: Transactions, navigate: Navigate) {
+private fun InstalledList(route: Manage, tx: Transactions, navigate: Navigate, onQueue: () -> Unit) {
     val queue by tx.state.collectAsState()
     val kind = if (route == Manage.Updates) Query.UPDATES else Query.INSTALLED
     var refresh by remember { mutableIntStateOf(0) }
@@ -142,9 +137,8 @@ private fun InstalledList(route: Manage, tx: Transactions, navigate: Navigate) {
             TaskRow(row.description.ifBlank { row.name }, "${sourceName(row.backend)}   ·   ${row.version}") {
                 if (kind == Query.UPDATES) {
                     SileoPillButton(if (queued) "查看队列" else "更新", {
-                        if (!queued) tx.put(TransactionRequest(row.backend, Action.UPGRADE, row.name, row.version, row.source))
-                        navigate(Manage.Queue)
-                    }, enabled = queued || !queue.busy)
+                        if (queued) onQueue() else tx.put(TransactionRequest(row.backend, Action.UPGRADE, row.name, row.version, row.source, title = row.description))
+                    }, enabled = queued || queue.editable)
                 }
                 DesktopActionButton("管理", { navigate(StoreRoute.Package(row.backend, row.name)) })
             }
@@ -153,22 +147,18 @@ private fun InstalledList(route: Manage, tx: Transactions, navigate: Navigate) {
 }
 
 @Composable
-internal fun PackagePage(route: StoreRoute.Package, tx: Transactions, navigate: Navigate) {
+internal fun PackagePage(route: StoreRoute.Package, tx: Transactions, onQueue: () -> Unit) {
     val queue by tx.state.collectAsState()
     val (backend, name) = route
     val pending = queue.requests.find { it.backend == backend && it.name == name }
-    if (backend == "appimage" && pending?.action == Action.INSTALL) {
-        Box(Modifier.fillMaxSize().padding(Space.xl)) { ImportForm(tx, navigate, pending) }
-        return
-    }
     var retry by remember { mutableIntStateOf(0) }
     val versions = listing(tx, backend, Query.VERSIONS, name, retry)
     val installed = versions.rows.firstOrNull { it.installed }
     val updates = if (installed != null) listing(tx, backend, Query.UPDATES, name, retry) else null
     val update = updates?.rows?.firstOrNull()
     fun add(action: Action, row: PackageVersion? = null) {
-        tx.put(TransactionRequest(backend, action, name, row?.version.orEmpty(), if (backend == "dnf5") row?.source.orEmpty() else ""))
-        navigate(Manage.Queue)
+        tx.put(TransactionRequest(backend, action, name, row?.version.orEmpty(),
+            if (backend == "dnf5") row?.source.orEmpty() else "", title = installed?.description.orEmpty()))
     }
     LazyColumn(Modifier.fillMaxSize().overScrollVertical(), overscrollEffect = null,
         contentPadding = PaddingValues(Space.xl), verticalArrangement = Arrangement.spacedBy(Space.md)) {
@@ -179,14 +169,14 @@ internal fun PackagePage(route: StoreRoute.Package, tx: Transactions, navigate: 
             item { DetailLine("已安装 ${installed.version}   ·   ${sourceName(backend)}") }
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    if (update != null) DesktopActionButton("更新至 ${update.version}", { add(Action.UPGRADE, update) }, primary = true, enabled = !queue.busy)
-                    if (backend == "appimage" && versions.rows.size > 1) DesktopActionButton("回滚", { add(Action.ROLLBACK) }, enabled = !queue.busy)
-                    DesktopActionButton("重新安装", { add(Action.REINSTALL) }, enabled = !queue.busy)
-                    DesktopActionButton("卸载", { add(Action.REMOVE) }, enabled = !queue.busy)
+                    if (update != null) DesktopActionButton("更新至 ${update.version}", { add(Action.UPGRADE, update) }, primary = true, enabled = queue.editable)
+                    if (backend == "appimage" && versions.rows.size > 1) DesktopActionButton("回滚", { add(Action.ROLLBACK) }, enabled = queue.editable)
+                    DesktopActionButton("重新安装", { add(Action.REINSTALL) }, enabled = queue.editable)
+                    DesktopActionButton("卸载", { add(Action.REMOVE) }, enabled = queue.editable)
                 }
             }
         }
-        if (pending != null) item { InlineStatusBanner("已加入队列：${pending.action.label()}", actionLabel = "移出", onAction = { tx.remove(backend, name) }) }
+        if (pending != null) item { InlineStatusBanner("已加入队列：${pending.action.label()}", actionLabel = "查看队列", onAction = onQueue) }
         item { SectionHeader(if (backend == "appimage") "保留的版本" else "软件源提供的版本") }
         items(versions.rows.filterNot { it.installed }) { version ->
             val action = when {
@@ -196,7 +186,7 @@ internal fun PackagePage(route: StoreRoute.Package, tx: Transactions, navigate: 
                 else -> Action.DOWNGRADE
             }
             TaskRow(version.version, version.source) {
-                DesktopActionButton(action.label(), { add(action, version) }, enabled = !queue.busy && updates?.loading != true)
+                DesktopActionButton(action.label(), { add(action, version) }, enabled = queue.editable && updates?.loading != true)
             }
         }
         if (!versions.loading && versions.rows.none { !it.installed }) item { DetailLine("没有其他可选版本") }
@@ -213,7 +203,7 @@ private fun Field(state: TextFieldState, label: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun ImportForm(tx: Transactions, navigate: Navigate, existing: TransactionRequest? = null) {
+internal fun ImportForm(tx: Transactions, onQueue: () -> Unit, existing: TransactionRequest? = null) {
     val queue by tx.state.collectAsState()
     val settings = remember(existing) { Json.parseToJsonElement(existing?.options?.ifBlank { "{}" } ?: "{}").jsonObject }
     val name = rememberTextFieldState(existing?.name.orEmpty())
@@ -227,26 +217,36 @@ private fun ImportForm(tx: Transactions, navigate: Navigate, existing: Transacti
     var advanced by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val reduced = LocalReducedMotion.current
-    Column(Modifier.widthIn(max = StoreTokens.Layout.detailMaxWidth).fillMaxSize().verticalScroll(rememberScrollState()),
+    val form = if (existing == null) Modifier.widthIn(max = StoreTokens.Layout.detailMaxWidth).fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
+    val filename = source.text.toString().trim().substringBefore('?').substringAfterLast('/').removeSuffix(".AppImage")
+    val suggestedId = filename.replace(Regex("[^A-Za-z0-9_.+-]"), "-").trim('.')
+    val id = name.text.toString().trim().ifBlank { suggestedId }
+    val queued = existing == null && queue.requests.any { it.backend == "appimage" && it.name == id }
+    Column(form,
         verticalArrangement = Arrangement.spacedBy(Space.md)) {
         SectionHeader(if (existing == null) "添加 AppImage" else "修改安装选项")
-        if (existing == null) Field(name, "应用标识，如 org.example.Editor") else DetailLine(existing.name)
         Field(source, "本地文件绝对路径或 HTTPS 地址")
-        Field(version, "版本（可选）")
+        if (existing == null && id.isNotEmpty()) DetailLine("应用标识：$id")
         SectionHeader("安装与更新选项", if (advanced) "收起" else "展开", { advanced = !advanced })
         AnimatedVisibility(advanced, enter = StoreMotion.Transitions.disclosureEnter(reduced), exit = StoreMotion.Transitions.disclosureExit(reduced)) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
+                if (existing == null) Field(name, "应用标识（默认使用文件名）")
+                Field(version, "版本（可选）")
                 FilterOptionChip("添加到应用菜单", desktop, { desktop = !desktop })
                 fields.forEach { (key, title) -> Field(values.getValue(key), title) }
             }
         }
         error?.let { InlineStatusBanner(it, isError = true) }
-        DesktopActionButton("加入队列", {
-            val id = name.text.toString().trim()
+        DesktopActionButton(when {
+            existing != null -> "保存修改"
+            queued -> "查看队列"
+            else -> "加入队列"
+        }, {
+            if (queued) return@DesktopActionButton onQueue()
             val path = source.text.toString().trim()
             val options = values.mapValues { it.value.text.toString().trim() }.filterValues { it.isNotEmpty() }
             error = when {
-                !id.matches(Regex("[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,127}")) -> "请输入应用标识，可包含英文字母、数字、点、加号、横线和下划线。"
+                !id.matches(Regex("[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,127}")) -> "请在安装与更新选项中填写应用标识，可包含英文字母、数字、点、加号和横线。"
                 path.isEmpty() && "github" !in options -> "请输入文件路径、下载地址或 GitHub 仓库。"
                 "retain" in options && options["retain"]?.toIntOrNull() !in 0..32 -> "保留数量须为 0 到 32 的整数。"
                 options["sha256"]?.matches(Regex("[a-fA-F0-9]{64}")) == false -> "请检查 SHA-256 校验值。"
@@ -257,9 +257,10 @@ private fun ImportForm(tx: Transactions, navigate: Navigate, existing: Transacti
                     put("desktop", desktop)
                     options.forEach { (key, value) -> if (key == "retain") put(key, value.toInt()) else put(key, value) }
                 }
-                tx.put(TransactionRequest("appimage", Action.INSTALL, id, version.text.toString().trim(), path, json.toString()))
-                navigate(Manage.Queue)
+                tx.put(TransactionRequest("appimage", Action.INSTALL, id, version.text.toString().trim(), path, json.toString(),
+                    title = filename.ifBlank { id }))
+                if (existing != null) onQueue()
             }
-        }, primary = true, enabled = !queue.busy)
+        }, primary = true, enabled = queue.editable)
     }
 }

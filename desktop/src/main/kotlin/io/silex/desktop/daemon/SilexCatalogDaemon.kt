@@ -284,6 +284,9 @@ class SilexCatalogDaemon(
 
     fun getSummary(componentId: String): ComponentSummary? = pool.getSummary(componentId)
 
+    internal fun applicationForPackage(name: String): ComponentSummary? =
+        pool.getComponentsByPackage(name).firstOrNull { it.type == ComponentType.DESKTOP_APPLICATION }
+
     suspend fun loadComponentDetail(componentId: String): Component? = withContext(Dispatchers.IO) {
         val component = pool.getComponent(componentId)
         _snapshot.value = _snapshot.value.copy(cacheStats = pool.cacheStats())

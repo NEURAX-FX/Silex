@@ -7,6 +7,9 @@ const curl = net.curl;
 const String = io.String;
 const Z = io.Z;
 const Job = struct { fd: c_int, r: *const net.Remote, name: String };
+// libcurl multi delivers callbacks serially. A part is a transport detail,
+// not an application; account for the retained prefix and all completed ranges.
+const FileProgress = struct { received: usize, last: i64 = 0 };
 const Part = struct {
     job: Job,
     h: net.Easy,
@@ -14,9 +17,8 @@ const Part = struct {
     end: usize,
     pos: usize,
     ranged: bool,
-    index: usize,
+    progress: *FileProgress,
     accepted: bool = false,
-    last: i64 = 0,
     failed: ?anyerror = null,
     fn write(data: [*]const u8, size: usize, n: usize, ctx: ?*anyopaque) callconv(.c) usize {
         const p: *Part = @ptrCast(@alignCast(ctx.?));
@@ -41,19 +43,19 @@ const Part = struct {
         if (p.end != 0 and data.len > p.end - p.pos) return error.Stale;
         try io.writeAt(p.job.fd, data, p.pos);
         p.pos += data.len;
+        p.progress.received += data.len;
         var now: c.struct_timespec = undefined;
         _ = c.clock_gettime(c.CLOCK_MONOTONIC, &now);
         const ms = now.tv_sec * 1000 + @divTrunc(now.tv_nsec, 1_000_000);
-        if (ms - p.last >= 120 or p.pos == p.end) {
-            var buf: [256]u8 = undefined;
-            const label = try std.fmt.bufPrint(&buf, "{s} · {d}", .{ p.job.name, p.index + 1 });
-            try io.report(c.SX_PROGRESS, c.SX_DOWNLOADING, label, "下载中", p.pos - p.start, p.end - p.start);
-            p.last = ms;
+        const total: usize = @intCast(@max(0, r.length));
+        if (ms - p.progress.last >= 120 or p.progress.received == total) {
+            try io.report(c.SX_PROGRESS, c.SX_DOWNLOADING, p.job.name, "下载中", p.progress.received, total);
+            p.progress.last = ms;
         }
     }
 };
 // On interruption keep only the contiguous prefix. Later parts can finish first.
-fn batch(job: Job, start: usize, end: usize, ranged: bool) !void {
+fn batch(job: Job, start: usize, end: usize, ranged: bool, progress: *FileProgress) !void {
     const count: usize = if (ranged and end - start >= 256 * 1024) 4 else 1;
     const multi = curl.curl_multi_init() orelse return error.Curl;
     defer _ = curl.curl_multi_cleanup(multi);
@@ -74,7 +76,7 @@ fn batch(job: Job, start: usize, end: usize, ranged: bool) !void {
         const first = start + (end - start) / count * i;
         const last = if (i + 1 == count) end else start + (end - start) / count * (i + 1);
         const h = try net.http(job.r.url);
-        p.* = .{ .job = job, .h = h, .start = first, .pos = first, .end = last, .ranged = ranged, .index = i };
+        p.* = .{ .job = job, .h = h, .start = first, .pos = first, .end = last, .ranged = ranged, .progress = progress };
         used += 1;
         if (ranged) {
             var buf: [64]u8 = undefined;
@@ -220,6 +222,7 @@ fn delta(job: Job, seed: Z) !void {
         offset += pos;
     }
     var i: usize = 0;
+    var progress = FileProgress{ .received = reused };
     var runs: usize = 0;
     while (i < blocks) {
         if (matched[i]) {
@@ -230,7 +233,7 @@ fn delta(job: Job, seed: Z) !void {
         while (i < blocks and !matched[i]) i += 1;
         runs += 1;
         if (runs > 128) return error.Range;
-        try batch(job, first * block, @min(length, i * block), true);
+        try batch(job, first * block, @min(length, i * block), true, &progress);
     }
     if (reused > 0) try io.report(c.SX_LOG, c.SX_DOWNLOADING, job.name, "已复用旧版本中的相同数据块", reused, length);
 }
@@ -238,7 +241,8 @@ fn transfer(job: Job, prefix: usize, seed: ?Z) !void {
     const length: usize = @intCast(@max(0, job.r.length));
     if (prefix == 0 and job.r.manifest.len != 0 and seed != null) return delta(job, seed.?);
     const stable = job.r.validator.len > 0 or job.r.sha1.len > 0 or job.r.sha256.len > 0;
-    return batch(job, prefix, length, stable and (prefix != 0 or length >= 262144));
+    var progress = FileProgress{ .received = prefix };
+    return batch(job, prefix, length, stable and (prefix != 0 or length >= 262144), &progress);
 }
 pub fn fetch(a: io.Alloc, name: String, r: *const net.Remote, path: Z, seed: ?Z) !io.File {
     try io.stage(c.SX_DOWNLOADING);
@@ -255,7 +259,8 @@ pub fn fetch(a: io.Alloc, name: String, r: *const net.Remote, path: Z, seed: ?Z)
             try io.stage(c.SX_DOWNLOADING);
             try io.report(c.SX_LOG, c.SX_DOWNLOADING, name, "改为下载完整文件", 0, 0);
             if (c.ftruncate(fd, 0) != 0) return error.Write;
-            try batch(job, 0, @intCast(@max(0, r.length)), false);
+            var progress = FileProgress{ .received = 0 };
+            try batch(job, 0, @intCast(@max(0, r.length)), false, &progress);
         } else transfer(job, prefix, seed) catch |err| {
             if (err != error.Range) return err;
             full = true;

@@ -45,7 +45,7 @@ object StoreCategories {
  */
 sealed interface StoreRoute {
     enum class Manage(val label: String) : StoreRoute {
-        Installed("已安装"), Updates("可用更新"), Import("导入 AppImage"), Queue("任务队列")
+        Installed("已安装"), Updates("可用更新"), Import("导入 AppImage")
     }
     data class Package(val backend: String, val name: String) : StoreRoute
     data object Discover : StoreRoute

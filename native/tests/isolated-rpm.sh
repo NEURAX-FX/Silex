@@ -45,7 +45,7 @@ test -n "$SILEX_FIXTURE_FINGERPRINT"
 gpg --batch --armor --export "$SILEX_FIXTURE_FINGERPRINT" > /tmp/repo/key.asc
 ln -s /usr/lib/sysimage/rpm /var/lib/rpm
 rpm --initdb
-for spec in lib:1.0 main:1.0 main:2.0 extra:1.0 old:1.0; do
+for spec in lib:1.0 main:1.0 main:2.0 extra:1.0 old:1.0 policy:1.0 optional:1.0 shared:1.0; do
     name=silex-fixture-${spec%:*}
     if [[ $name == silex-fixture-main ]]; then name=silex-fixture; fi
     cat > /tmp/test.spec <<SPEC
@@ -57,6 +57,11 @@ License: MIT
 BuildArch: noarch
 %if "%{name}" == "silex-fixture"
 Requires: silex-fixture-lib = 1.0-1
+%endif
+%if "%{name}" == "silex-fixture-policy"
+Requires: silex-fixture-shared
+Recommends: silex-fixture-optional
+Suggests: silex-fixture-extra
 %endif
 %description
 File-only package for testing.
@@ -117,4 +122,5 @@ test "$(cat /opt/silex-fixture)" = silex-fixture-1.0
 timeout 60 "${client[@]}" rpm-remove
 absent silex-fixture
 absent silex-fixture-extra
+/usr/bin/python3 /tests/policy.py
 echo 'Signed RPM rejection, approval, mixed goal, reinstall, downgrade and removal passed.'

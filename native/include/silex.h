@@ -11,17 +11,21 @@ extern "C" {
  * the boundary. Each object has a single owner; only cancel/answer may race
  * resolve/execute. No concurrent free. Callbacks are synchronous on the caller
  * thread; no re-entry except cancel/answer. Do not unwind across the ABI. */
-#define SX_ABI 0x00010000u
+#define SX_ABI 0x00010001u
 enum sx_status { SX_OK, SX_ERROR, SX_UNSUPPORTED, SX_INVALID, SX_CANCELLED, SX_STALE, SX_UNAVAILABLE, SX_BUSY };
-enum sx_action { SX_INSTALL = 1, SX_REMOVE, SX_UPGRADE, SX_DOWNGRADE, SX_REINSTALL, SX_ROLLBACK };
+enum sx_action { SX_INSTALL = 1, SX_REMOVE, SX_UPGRADE, SX_DOWNGRADE, SX_REINSTALL, SX_ROLLBACK, SX_MARK_USER };
 #define SX_CAP(action) (UINT64_C(1) << (action))
 #define SX_CAP_REPOS (UINT64_C(1) << 16)
 #define SX_CAP_LOCAL (UINT64_C(1) << 17)
 #define SX_CAP_URL (UINT64_C(1) << 18)
 #define SX_CAP_DELTA (UINT64_C(1) << 19)
 #define SX_CAP_UPDATES (UINT64_C(1) << 20)
-enum sx_query_kind { SX_VERSIONS = 1, SX_INSTALLED, SX_UPDATES, SX_REPOS };
-enum sx_reason { SX_USER, SX_DEPENDENCY, SX_REPLACEMENT, SX_INDIRECT };
+#define SX_CAP_RELATIONS (UINT64_C(1) << 21)
+/* RELATIONS accepts a JSON list of exact package specs. Each PACKAGE has
+ * before=relation, message=capability, after=EVR.arch. PROVIDERS accepts
+ * a capability; REQUIRED_BY accepts an installed package spec. */
+enum sx_query_kind { SX_VERSIONS = 1, SX_INSTALLED, SX_UPDATES, SX_REPOS, SX_RELATIONS, SX_PROVIDERS, SX_REQUIRED_BY };
+enum sx_reason { SX_USER, SX_DEPENDENCY, SX_REPLACEMENT, SX_INDIRECT, SX_WEAK_DEPENDENCY, SX_UNUSED };
 enum sx_stage { SX_QUEUED, SX_RESOLVING, SX_PREPARED, SX_AUTHORIZING, SX_DOWNLOADING,
     SX_VERIFYING, SX_EXECUTING, SX_FINALIZING, SX_COMPLETED, SX_FAILED, SX_ABORTED, SX_WAITING_FOR_INPUT };
 enum sx_kind { SX_STAGE, SX_CHANGE, SX_PACKAGE, SX_PROGRESS, SX_LOG, SX_PROBLEM, SX_QUESTION, SX_RESULT, SX_BACKEND };

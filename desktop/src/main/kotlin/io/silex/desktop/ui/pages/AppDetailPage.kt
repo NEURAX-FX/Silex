@@ -99,6 +99,7 @@ private val releaseDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyy
 @Composable
 fun AppDetailPage(
     transactions: Transactions,
+    onQueue: () -> Unit,
     navigate: (StoreRoute) -> Unit,
     componentId: String,
     daemon: SilexCatalogDaemon,
@@ -205,7 +206,7 @@ fun AppDetailPage(
     }
     val ctaLabel = if (copiedButtonActive) "已复制" else "复制安装命令"
     val rpm = activeChoice?.rpm
-    val packageAction = rpm?.let { rememberPackageAction(transactions, it, navigate) }
+    val packageAction = rpm?.let { rememberPackageAction(transactions, it, appName, componentId, onQueue) }
 
     val tabs = remember { listOf("概览", "版本历史", "技术信息") }
 

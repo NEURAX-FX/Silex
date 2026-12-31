@@ -204,7 +204,7 @@ fun AppIconView(
 }
 
 @Composable
-private fun AppIconFrame(
+internal fun AppIconFrame(
     bitmap: ImageBitmap?,
     fallbackLabel: String,
     seed: String,

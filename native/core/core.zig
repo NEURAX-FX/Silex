@@ -136,7 +136,8 @@ export fn sx_extension(plugin: ?*Plugin, name: Text, abi: u32, size: u32) ?*cons
 
 export fn sx_query(plugin: ?*Plugin, kind: u32, name: Text, sink: c.sx_sink, ctx: ?*anyopaque) Status {
     const p = plugin orelse return c.SX_INVALID;
-    if (kind < c.SX_VERSIONS or kind > c.SX_REPOS or sink == null) return c.SX_INVALID;
+    if (kind < c.SX_VERSIONS or kind > c.SX_REQUIRED_BY or sink == null) return c.SX_INVALID;
+    if (kind >= c.SX_RELATIONS and p.api.capabilities & c.SX_CAP_RELATIONS == 0) return c.SX_UNSUPPORTED;
     if (kind == c.SX_REPOS and p.api.capabilities & c.SX_CAP_REPOS == 0) return c.SX_UNSUPPORTED;
     var out: Output = .{ .sink = sink, .ctx = ctx };
     return p.api.query.?(p.instance, kind, name orelse "", &out.host());
@@ -240,7 +241,7 @@ const Tx = struct {
         t.final_flags |= e.flags & c.SX_REBOOT;
         switch (e.kind) {
             c.SX_CHANGE => {
-                if (!t.solving or text(e.name).len == 0 or e.action < c.SX_INSTALL or e.action > c.SX_ROLLBACK or e.reason > c.SX_INDIRECT) {
+                if (!t.solving or text(e.name).len == 0 or e.action < c.SX_INSTALL or e.action > c.SX_MARK_USER or e.reason > c.SX_UNUSED) {
                     t.invalid = true;
                     return;
                 }
@@ -370,7 +371,7 @@ fn freeRequest(r: Request) void {
 export fn sx_put(tx: ?*Tx, request: ?*const Request) Status {
     const t = tx orelse return c.SX_INVALID;
     const r = request orelse return c.SX_INVALID;
-    if (r.size < @sizeOf(Request) or text(r.name).len == 0 or r.action < c.SX_INSTALL or r.action > c.SX_ROLLBACK) return c.SX_INVALID;
+    if (r.size < @sizeOf(Request) or text(r.name).len == 0 or r.action < c.SX_INSTALL or r.action > c.SX_MARK_USER) return c.SX_INVALID;
     if (t.plugin.api.capabilities & (@as(u64, 1) << @intCast(r.action)) == 0) return c.SX_UNSUPPORTED;
     const copy = copyRequest(r.*) catch return c.SX_ERROR;
     for (t.requests.items) |*old| {

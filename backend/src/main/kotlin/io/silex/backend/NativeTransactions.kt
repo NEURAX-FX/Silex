@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +30,7 @@ class NativeTransactions : Transactions {
     private val gate = Any()
     private var closed = false
     private var active: Session? = null
+    @Volatile private var ticket = 0L
     private val prepared = mutableMapOf<String, Session>()
     private val catalog = MutableStateFlow<List<Backend>>(emptyList())
     private val queue = MutableStateFlow(QueueState())
@@ -75,7 +77,7 @@ class NativeTransactions : Transactions {
         val calls = NativeCalls { e ->
             when (e.kind) {
                 NativeCalls.PACKAGE -> rows += PackageVersion(backend, e.name, e.after.ifEmpty { e.before }, e.source,
-                    e.flags and 2 != 0, e.flags and 4 != 0, e.message)
+                    e.flags and 2 != 0, e.flags and 4 != 0, e.message, if (kind == Query.RELATIONS) e.before else "")
                 NativeCalls.PROBLEM -> problem = e.message
             }
         }
@@ -89,7 +91,8 @@ class NativeTransactions : Transactions {
         }
     }
 
-    private inner class Session(val id: String) : AutoCloseable {
+    private inner class Session(val id: String, val serial: Long) : AutoCloseable {
+        var cleanupBase: List<Change>? = null
         val rows = mutableListOf<Change>()
         val calls = NativeCalls(::onEvent)
         var handle = 0L
@@ -102,11 +105,13 @@ class NativeTransactions : Transactions {
             handle = 0L
         }
 
-        fun prepare(path: String, requests: List<TransactionRequest>): TransactionPlan {
+        fun prepare(path: String, requests: List<TransactionRequest>, policy: TransactionPolicy? = null): TransactionPlan {
+            close()
             handle = calls.open(path.utf8())
             check(handle != 0L) { problem ?: "无法连接到 $id" }
-            for (r in requests) {
-                val status = calls.put(handle, r.action.ordinal + 1, r.name.utf8(), r.version.utf8(), r.source.utf8(), r.options.utf8())
+            for ((index, r) in requests.withIndex()) {
+                val options = if (index == 0 && policy != null) policy.encode() else r.options
+                val status = calls.put(handle, r.action.ordinal + 1, r.name.utf8(), r.version.utf8(), r.source.utf8(), options.utf8())
                 check(status == 0) { "$id 不支持此操作：${r.name}" }
             }
             revision = runActive { calls.resolve(handle) }
@@ -120,13 +125,19 @@ class NativeTransactions : Transactions {
 
         private inline fun <T> runActive(operation: () -> T): T {
             synchronized(gate) {
-                check(!closed)
+                check(!closed && serial == ticket)
                 active = this
             }
             return try { operation() } finally { synchronized(gate) { active = null } }
         }
 
-        private fun onEvent(e: NativeEvent) {
+        private fun onEvent(e: NativeEvent) = synchronized(gate) { receiveCurrent(e) }
+
+        private fun receiveCurrent(e: NativeEvent) {
+            if (serial != ticket) {
+                if (e.kind == NativeCalls.QUESTION || e.kind == NativeCalls.STAGE) calls.cancel(handle)
+                return
+            }
             if (e.kind == NativeCalls.CHANGE) {
                 rows += Change(e.name, Action.entries[e.action - 1], Reason.entries[e.reason], e.before, e.after,
                     e.source, e.download, e.disk, e.message)
@@ -136,9 +147,10 @@ class NativeTransactions : Transactions {
             val event = TransactionEvent(id, e.stage, e.name.bounded(), e.message.bounded(), e.current, e.total, e.code)
             stream.tryEmit(event)
             when (e.kind) {
-                NativeCalls.STAGE, NativeCalls.QUESTION -> synchronized(gate) {
+                NativeCalls.STAGE, NativeCalls.QUESTION -> {
                     val waiting = e.kind == NativeCalls.QUESTION
                     queue.update { it.copy(activeBackend = id, stage = e.stage, cancellable = e.flags and 1 != 0,
+                        activeItem = if (it.activeBackend == id) it.activeItem else null,
                         progress = if (it.stage == e.stage && it.activeBackend == id) it.progress else emptyList(),
                         question = if (waiting) e.message else null) }
                     if (closed) calls.cancel(handle)
@@ -151,7 +163,7 @@ class NativeTransactions : Transactions {
                         if (progress.size == 32) progress.removeAt(0)
                         progress.add(event)
                     }
-                    s.copy(progress = Collections.unmodifiableList(progress))
+                    s.copy(progress = Collections.unmodifiableList(progress), activeItem = event.name)
                 }
                 NativeCalls.PROBLEM -> {
                     problem = event.message
@@ -166,71 +178,138 @@ class NativeTransactions : Transactions {
     private class OperationError(val code: Int, message: String) : IllegalStateException(message)
 
     override fun put(request: TransactionRequest) = edit {
+        require(request.action != Action.MARK_USER) { "Use markManual for a separate reason change" }
+        val frozen = request.copy(providers = Collections.unmodifiableMap(request.providers.toMap()))
         val index = indexOfFirst { it.backend == request.backend && it.name == request.name }
-        if (index < 0) add(request) else this[index] = request
+        if (index < 0) add(frozen) else this[index] = frozen
     }
     override fun remove(backend: String, name: String) = edit { removeAll { it.backend == backend && it.name == name } }
     override fun clear() = edit { this.clear() }
-    override fun editQueue() = edit { }
+    override fun retry() = edit { }
+    override fun setPolicy(policy: TransactionPolicy) = edit(policy) { }
 
-    private fun edit(change: MutableList<TransactionRequest>.() -> Unit) {
+    private fun edit(policy: TransactionPolicy? = null, change: MutableList<TransactionRequest>.() -> Unit) {
         synchronized(gate) {
             val state = queue.value
-            if (closed || state.busy) return
-            val requests = state.requests.toMutableList().apply(change)
-            queue.value = QueueState(requests = requests.snapshot(), generation = state.generation)
-            if (state.plans.isNotEmpty()) scope.launch { owner.withLock { discard(state.plans) } }
-        }
-    }
-
-    // Only release handles belonging to the edited snapshot. A new resolve
-    // may have reached the IO dispatcher before this cleanup coroutine.
-    private fun discard(plans: List<TransactionPlan>? = null) {
-        val iterator = prepared.values.iterator()
-        while (iterator.hasNext()) {
-            val session = iterator.next()
-            if (plans == null || plans.any { it.backend == session.id && it.revision == session.revision }) {
-                session.close()
-                iterator.remove()
+            if (closed || !state.editable) return
+            val requests = state.requests.toMutableList().apply(change).snapshot()
+            val next = policy ?: if (state.requests.isEmpty()) TransactionPolicy() else state.policy
+            val rpm = requests.filter { it.backend == "dnf5" }
+            val removing = rpm.any { it.action == Action.REMOVE }
+            val installing = rpm.any { it.action != Action.REMOVE }
+            val effective = TransactionPolicy(
+                cleanUnused = !removing || next.cleanUnused,
+                installWeak = !installing || next.installWeak,
+                keep = if (removing && next.cleanUnused) Collections.unmodifiableSet(next.keep.toSet()) else emptySet(),
+                excludeWeak = if (installing && next.installWeak) Collections.unmodifiableSet(next.excludeWeak.toSet()) else emptySet(),
+            )
+            val serial = ++ticket
+            active?.let { it.calls.cancel(it.handle) }
+            queue.value = QueueState(requests = requests, policy = effective, generation = state.generation,
+                stage = if (requests.isEmpty()) Stage.QUEUED else Stage.RESOLVING, busy = requests.isNotEmpty())
+            scope.launch {
+                if (requests.isNotEmpty()) delay(150)
+                owner.withLock {
+                    if (serial != ticket) return@withLock
+                    discard()
+                    if (requests.isNotEmpty()) prepare(requests, effective, serial)
+                }
             }
         }
     }
 
-    override fun resolve() {
-        synchronized(gate) {
-            val s = queue.value
-            if (closed || s.busy || s.requests.isEmpty()) return
-            queue.value = QueueState(requests = s.requests, stage = Stage.RESOLVING, busy = true, generation = s.generation)
-            scope.launch { owner.withLock { prepare(s.requests) } }
-        }
+    private fun discard() {
+        prepared.values.forEach { it.close() }
+        prepared.clear()
     }
 
-    private suspend fun prepare(requests: List<TransactionRequest>) {
+    private suspend fun rpmPlan(session: Session, path: String, requests: List<TransactionRequest>, policy: TransactionPolicy): TransactionPlan {
+        val goal = requests.withProviders()
+        val specified = requests.flatMap { it.providers.values }
+        val initial = session.prepare(path, goal, policy)
+        val graph = loadGraph(initial.changes) {
+            check(session.serial == ticket)
+            query("dnf5", Query.RELATIONS, it)
+        }
+        val base = initial.copy(graph = graph)
+        val keep = policy.keep.intersect(base.changes.filter { it.reason == Reason.UNUSED }.map { it.name }.toSet())
+        val result = if (keep.isEmpty()) base else {
+            val extra = base.cleanupRequests(keep)
+            check(extra.distinctBy { it.name }.size == extra.size) { "同名软件包包含多个架构，请关闭自动清理。" }
+            session.cleanupBase = base.changes
+            val resolved = session.prepare(path, goal + extra, policy.copy(cleanUnused = false))
+                .checkedCleanup(base, keep)
+            resolved.copy(graph = loadGraph(resolved.changes) { query("dnf5", Query.RELATIONS, it) })
+        }
+        for (provider in specified) {
+            check(result.changes.any { it.name == provider.name && it.after == provider.version && it.source == provider.source }) {
+                "${provider.name} 的指定版本未能加入计划，请改选其他提供者。"
+            }
+        }
+        val blocked = result.changes.firstOrNull { it.action == Action.REMOVE && it.name in policy.keep }
+        check(blocked == null) { "${blocked?.name} 与卸载请求冲突，请撤销保留或移出相关应用。" }
+        return result.copy(changes = result.changes.snapshot())
+    }
+
+    private suspend fun prepare(requests: List<TransactionRequest>, policy: TransactionPolicy, serial: Long) {
         discard()
         val plans = mutableListOf<TransactionPlan>()
         try {
             val paths = registry.await()
             for ((id, group) in requests.groupBy { it.backend }) {
-                val session = Session(id)
+                if (serial != ticket) return
+                val session = Session(id, serial)
                 prepared[id] = session
-                plans += session.prepare(paths[id] ?: error("软件源不可用：$id"), group)
+                val path = paths[id] ?: error("软件源不可用：$id")
+                plans += if (id == "dnf5") rpmPlan(session, path, group, policy) else session.prepare(path, group)
             }
-            queue.update { it.copy(plans = plans.snapshot(), stage = Stage.PREPARED, busy = false,
-                cancellable = false, question = null, activeBackend = null, progress = emptyList()) }
+            synchronized(gate) {
+                if (serial == ticket) queue.update { it.copy(plans = plans.snapshot(), stage = Stage.PREPARED,
+                    busy = false, executing = false, cancellable = false, question = null, activeBackend = null,
+                    activeItem = null, progress = emptyList()) }
+            }
         } catch (e: Exception) {
             discard()
-            val cancelled = e is OperationError && e.code == NativeCalls.CANCELLED
-            queue.update { s -> s.copy(stage = if (cancelled) Stage.CANCELLED else Stage.FAILED,
-                problems = if (cancelled || s.problems.isNotEmpty()) s.problems else listOf(e.message ?: "无法生成变更计划"),
-                busy = false, cancellable = false, activeBackend = null, question = null) }
+            synchronized(gate) {
+                if (serial != ticket) return
+                val cancelled = e is OperationError && e.code == NativeCalls.CANCELLED
+                queue.update { s -> s.copy(stage = if (cancelled) Stage.CANCELLED else Stage.FAILED,
+                    problems = if (cancelled || s.problems.isNotEmpty()) s.problems else listOf(e.message ?: "无法生成变更计划"),
+                    executing = false, busy = false, cancellable = false, activeBackend = null, question = null) }
+            }
+        }
+    }
+
+    // An explicit, separately confirmed reason change invalidates the removal plan.
+    override fun markManual(change: Change) {
+        synchronized(gate) {
+            val state = queue.value
+            if (closed || state.busy || state.stage != Stage.PREPARED || change.reason != Reason.UNUSED ||
+                change.action != Action.REMOVE || state.plans.none { it.backend == "dnf5" && change in it.changes }) return
+            val serial = ++ticket
+            queue.value = state.copy(plans = emptyList(), executing = true, busy = true, stage = Stage.AUTHORIZING, problems = emptyList())
+            scope.launch { owner.withLock {
+                discard()
+                try {
+                    val request = TransactionRequest("dnf5", Action.MARK_USER, change.name, change.before)
+                    Session("dnf5", serial).use { session ->
+                        val plan = session.prepare(registry.await().getValue("dnf5"), listOf(request))
+                        check(session.apply(plan) == 0) { session.problem ?: "标记失败，未执行卸载。" }
+                    }
+                    queue.update { it.copy(generation = it.generation + 1, logs = it.logs + "${change.name} 已标为手动安装") }
+                } catch (e: Exception) {
+                    queue.update { it.copy(problems = listOf(e.message ?: "无法标记为手动安装")) }
+                }
+                prepare(state.requests, state.policy, serial)
+            } }
         }
     }
 
     override fun confirm(plans: List<TransactionPlan>) {
         synchronized(gate) {
             val s = queue.value
-            if (closed || s.busy || s.stage != Stage.PREPARED || s.plans != plans || plans.isEmpty()) return
-            queue.value = s.copy(stage = Stage.AUTHORIZING, busy = true, plans = emptyList(), problems = emptyList())
+            if (closed || s.busy || s.stage != Stage.PREPARED || s.plans !== plans || plans.isEmpty()) return
+            queue.value = s.copy(stage = Stage.AUTHORIZING, busy = true, executing = true, reviewed = s.requests, problems = emptyList())
             scope.launch { owner.withLock { execute(s.plans) } }
         }
     }
@@ -241,6 +320,17 @@ class NativeTransactions : Transactions {
         try {
             for (plan in plans) {
                 val session = prepared.getValue(plan.backend)
+                // An orphan may have acquired a user or a new consumer since review.
+                // Recheck the original automatic goal before applying explicit cleanups.
+                session.cleanupBase?.let { baseline ->
+                    val current = queue.value
+                    val rpm = current.requests.filter { it.backend == "dnf5" }.withProviders()
+                    val fresh = Session(plan.backend, ticket).use { checkSession ->
+                        checkSession.prepare(registry.await().getValue(plan.backend), rpm, current.policy)
+                    }
+                    stale = baseline.groupingBy { it }.eachCount() != fresh.changes.groupingBy { it }.eachCount()
+                }
+                if (stale) break
                 val status = session.apply(plan)
                 if (status == NativeCalls.STALE) {
                     stale = true
@@ -259,7 +349,7 @@ class NativeTransactions : Transactions {
                 val result = TransactionResult(plan.backend, stage, message, session.reboot)
                 queue.update { s -> s.copy(results = s.results + result,
                     requests = if (status == 0) s.requests.filterNot { it.backend == plan.backend }.snapshot() else s.requests,
-                    progress = emptyList(), question = null, cancellable = false, generation = s.generation + 1) }
+                    progress = emptyList(), activeItem = null, question = null, cancellable = false, generation = s.generation + 1) }
                 session.close()
                 if (status != 0) {
                     terminal = stage
@@ -273,10 +363,11 @@ class NativeTransactions : Transactions {
             discard()
         }
         if (stale) {
-            queue.update { it.copy(problems = listOf("软件状态已变化，请重新确认变更。"), progress = emptyList(), generation = it.generation + 1) }
-            prepare(queue.value.requests)
+            queue.update { it.copy(problems = listOf("软件状态已变化，请重新确认变更。"), plans = emptyList(),
+                progress = emptyList(), generation = it.generation + 1) }
+            prepare(queue.value.requests, queue.value.policy, ticket)
         } else {
-            queue.update { it.copy(stage = terminal, busy = false, cancellable = false, activeBackend = null, question = null) }
+            queue.update { it.copy(stage = terminal, busy = false, executing = false, cancellable = false, activeBackend = null, question = null) }
         }
     }
 

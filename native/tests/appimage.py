@@ -30,7 +30,7 @@ core.sx_create.restype = ptr
 core.sx_revision.restype = ct.c_uint64
 core.sx_execute.argtypes = [ptr, ct.c_uint64]
 plugin = ptr()
-rows, logs, ranges = [], [], []
+rows, logs, ranges, downloads = [], [], [], []
 interrupt = False
 resume_prefix = 8192
 
@@ -39,6 +39,8 @@ def receive(_, arg):
     e = arg.contents
     if e.kind == 2:
         rows.append((e.name, e.after, e.flags))
+    if e.kind == 3 and e.stage == 4:
+        downloads.append((e.name, e.current, e.total))
     if e.kind in (4, 5):
         logs.append(e.message.decode())
 
@@ -145,7 +147,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not desktop.exists() and not current.is_symlink() and query(2)==[]
     print('Local import, desktop sanitization, embedded zsync, history, retention and removal passed')
     ranges.clear()
+    downloads.clear()
     change(1,url+'/1.AppImage',options={**opt,'sha256':hashlib.sha256(one.read_bytes()).hexdigest()})
+    size = one.stat().st_size
+    assert downloads[-1] == (b'demo',size,size) and all(name==b'demo' and total==size for name,_,total in downloads),downloads
+    assert [pos for _,pos,_ in downloads] == sorted(pos for _,pos,_ in downloads)
     assert len({r for _,r in ranges if r})==4 and current.read_bytes()==one.read_bytes(),ranges
     shutil.copyfile(two,root/'no-range')
     change(3,url+'/no-range','2')
@@ -157,11 +163,13 @@ with tempfile.TemporaryDirectory() as tmp:
     change(3,url+'/resume','4',fail=True)
     interrupt=False
     ranges.clear()
+    downloads.clear()
     change(3,url+'/resume','4')
     assert current.read_bytes() == one.read_bytes()
     resumed = [r for path, r in ranges if path == '/resume']
     assert resumed and all(resumed), ranges
     assert min(int(r[6:].split('-')[0]) for r in resumed) == resume_prefix, ranges
+    assert downloads[0][1] >= resume_prefix and downloads[-1] == (b'demo',size,size),downloads
     assert change(3,two,'5',fail=True,mutate=lambda:two.write_bytes(one.read_bytes()))==5
     assert current.read_bytes()==one.read_bytes()
     change(2)

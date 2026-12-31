@@ -11,6 +11,7 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 
 dependencies {
     implementation(libs.coroutines.core)
+    implementation(libs.serialization.json)
     testImplementation(kotlin("test"))
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit.jupiter)
